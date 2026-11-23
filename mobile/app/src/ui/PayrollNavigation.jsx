@@ -32,7 +32,7 @@ function TabIcon({ page, selected }) {
 
 export default function PayrollNavigation({
   activePage, availablePages, drawerOpen, onNavigate, onOpenDrawer, onCloseDrawer,
-  onSignOut, onLockApp, busy, organizationPicker, children,
+  onSignOut, onLockApp, busy, organizationName, organizationPicker, children,
 }) {
   const { width } = useWindowDimensions();
   const drawerWidth = Math.min(width * 0.86, 360);
@@ -63,7 +63,10 @@ export default function PayrollNavigation({
             style={({ pressed }) => [s.menuButton, pressed && s.menuPressed]}>
             <View style={s.menuLine} /><View style={s.menuLine} /><View style={s.menuLine} />
           </Pressable>
-          <Text style={s.brand}>Agrieldo Payroll</Text>
+          <View style={s.headerTitles}>
+            <Text style={s.brand}>Agrieldo Payroll</Text>
+            {!!organizationName && <Text style={s.organization} numberOfLines={2}>{organizationName}</Text>}
+          </View>
         </View>
         {children}
         <View style={s.tabs}>
@@ -89,7 +92,10 @@ export default function PayrollNavigation({
         </Animated.View>
         <Animated.View style={[s.drawer, { width: drawerWidth, transform: [{ translateX }] }]}>
           <View style={s.drawerHeader}>
-            <Text style={s.drawerTitle}>Menu</Text>
+            <View style={s.headerTitles}>
+              <Text style={s.drawerTitle}>Menu</Text>
+              {!!organizationName && <Text style={s.organization} numberOfLines={2}>{organizationName}</Text>}
+            </View>
             <Pressable accessibilityRole="button" accessibilityLabel="Close navigation menu" onPress={onCloseDrawer}
               style={({ pressed }) => [s.closeButton, pressed && s.menuPressed]}>
               <Text style={s.closeMark}>×</Text>
@@ -122,6 +128,8 @@ const s = StyleSheet.create({
     flexDirection: 'row', alignItems: 'center', gap: spacing.md, backgroundColor: colors.navyDeep,
     paddingHorizontal: spacing.lg, paddingVertical: spacing.sm,
   },
+  headerTitles: { flex: 1, gap: spacing.xs },
+  organization: { color: colors.orange, fontSize: 14, fontWeight: '600' },
   brand: { fontSize: 19, fontWeight: '700', color: colors.white, flexShrink: 1 },
   menuButton: {
     width: 48, height: 48, alignItems: 'center', justifyContent: 'center', gap: 4,

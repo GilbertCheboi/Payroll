@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { Button, Text, View } from 'react-native';
+import { Text, View } from 'react-native';
+import PayrollButton from './ui/PayrollButton';
 import { Fields } from './Management';
 
 const signupFields = {
@@ -68,32 +69,32 @@ export default function AccountAccess({ mode, api, submit, busy, styles, onBack,
     <Text style={styles.heading}>{mode === 'register' ? 'Set up an organization' : 'Reset password'}</Text>
     {mode === 'register' ? <>
       {display(signupFields)}
-      <Button title="Create organization account" disabled={busy} onPress={register} />
+      <PayrollButton title="Create organization account" disabled={busy} onPress={register} />
     </> : <>
       {stage === 'choose' && <>
-        <Button title="Use email" onPress={() => setStage('email')} disabled={busy} />
-        <Button title="Use phone" onPress={() => setStage('phone')} disabled={busy} />
+        <PayrollButton variant="secondary" title="Use email" onPress={() => setStage('email')} disabled={busy} />
+        <PayrollButton variant="secondary" title="Use phone" onPress={() => setStage('phone')} disabled={busy} />
       </>}
       {stage === 'email' && <>
         {display({ email: 'Email' })}
-        <Button title="Send reset link" disabled={busy || !values.email} onPress={sendEmail} />
+        <PayrollButton title="Send reset link" disabled={busy || !values.email} onPress={sendEmail} />
       </>}
       {stage === 'phone' && <>
         {display({ phone_number: 'Phone number' })}
-        <Button title="Send verification code" disabled={busy || !values.phone_number} onPress={sendCode} />
+        <PayrollButton title="Send verification code" disabled={busy || !values.phone_number} onPress={sendCode} />
       </>}
       {stage === 'code' && <>
         {display({ code: 'Verification code' })}
-        <Button title="Verify code" disabled={busy || !values.code} onPress={verifyCode} />
-        <Button title="Resend code" disabled={busy} onPress={sendCode} />
+        <PayrollButton title="Verify code" disabled={busy || !values.code} onPress={verifyCode} />
+        <PayrollButton variant="secondary" title="Resend code" disabled={busy} onPress={sendCode} />
       </>}
       {stage === 'password' && <>
         {display({ password: 'New password', confirmation: 'Confirm password' })}
-        <Button title="Update password" disabled={busy || !values.password || !values.confirmation}
+        <PayrollButton title="Update password" disabled={busy || !values.password || !values.confirmation}
           onPress={resetPassword} />
       </>}
     </>}
-    {!!message && <Text>{message}</Text>}
-    <Button title="Back to sign in" disabled={busy} onPress={onBack} />
+    {!!message && <Text style={styles.notice} accessibilityLiveRegion="polite">{message}</Text>}
+    <PayrollButton variant="secondary" title="Back to sign in" disabled={busy} onPress={onBack} />
   </View>;
 }

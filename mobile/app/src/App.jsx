@@ -243,11 +243,15 @@ function PayrollApp() {
   const signedIn = mode === 'dashboard' && profile;
   const pinMode = mode === 'setup' || mode === 'unlock';
   const organizationKey = organization ?? 'default';
+  const organizationName = organization == null
+    ? profile?.organization_name
+    : profile?.organizations?.find(company => company.id === organization)?.name;
 
   return (
     <KeyboardAvoidingView style={styles.safeArea} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       {signedIn ? (
         <PayrollNavigation activePage={page} {...{ availablePages, drawerOpen, busy }}
+          organizationName={manager ? organizationName || 'Default organization' : undefined}
           onNavigate={navigate} onOpenDrawer={() => { Keyboard.dismiss(); setDrawerOpen(true); }}
           onCloseDrawer={() => setDrawerOpen(false)} onSignOut={() => { setDrawerOpen(false); return signOut(); }}
           onLockApp={() => { clearScreen('unlock'); setError(''); }}
@@ -263,7 +267,7 @@ function PayrollApp() {
             </View>
           )}>
           {(busy || !!error) && <View style={localStyles.feedback}>{feedback}</View>}
-          <ScrollView key={page} contentContainerStyle={styles.screen} keyboardShouldPersistTaps="handled">
+          <ScrollView style={localStyles.page} key={page} contentContainerStyle={styles.screen} keyboardShouldPersistTaps="handled">
             {page === 'home' && <HomeDashboard {...{ profile, summary, records, organization, busy, year, availablePages }}
               onYearChange={setYear} onNavigate={navigate}
               onLoadOverview={() => submit(async () => setSummary((await request('dashboard/summary/')).metrics))}
@@ -274,7 +278,7 @@ function PayrollApp() {
             {page === 'leave' && <Leave key={organizationKey} {...{ request, submit, busy, styles, profile }} />}
             {page === 'expenses' && <Expenses key={organizationKey} {...{ request, submit, busy, styles, profile, openDocument }} />}
             {page === 'sites' && admin && <WorkSites key={organizationKey} {...{ request, submit, busy, styles, openDocument }} />}
-            {page === 'profile' && <Profile key={organizationKey} {...{ request, submit, busy, styles, profile, setProfile }} />}
+            {page === 'profile' && <Profile key={organizationKey} {...{ request, submit, busy, styles, profile, setProfile, organization }} />}
             {availablePages[page] && ['employees', 'departments', 'payroll', 'hr'].includes(page) && (
               <Records key={organizationKey} resource={page} {...{ request, submit, busy, styles }} />
             )}
@@ -334,6 +338,7 @@ function PayrollApp() {
 }
 
 const localStyles = StyleSheet.create({
+  page: { flex: 1 },
   feedback: { paddingHorizontal: spacing.xl, paddingVertical: spacing.sm, backgroundColor: colors.offWhite },
   organizationPicker: { gap: spacing.sm, paddingVertical: spacing.md },
   accessScreen: { justifyContent: 'center' },

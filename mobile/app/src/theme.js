@@ -69,6 +69,24 @@ export const styles = StyleSheet.create({
   },
   card,
   group: card,
+  sectionTitle: { color: colors.navy, fontSize: 21, fontWeight: '700' },
+  field: { gap: spacing.xs },
+  body: { color: colors.ink, fontSize: 16, lineHeight: 23 },
+  detail: { color: colors.muted, fontSize: 15, lineHeight: 21 },
+  notice: { color: colors.green, fontSize: 15, lineHeight: 21, fontWeight: '600' },
+  empty: {
+    backgroundColor: colors.offWhite, borderRadius: radii.sm, color: colors.muted,
+    padding: spacing.md, fontSize: 15, lineHeight: 21,
+  },
+  status: {
+    alignSelf: 'flex-start', backgroundColor: colors.offWhite, color: colors.navy,
+    borderRadius: radii.sm, borderColor: colors.border, borderWidth: 1,
+    paddingHorizontal: spacing.sm, paddingVertical: spacing.xs, fontSize: 14, fontWeight: '600',
+  },
+  choices: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
+  choice: { flexGrow: 1, flexBasis: '44%' },
+  cameraSurface: { flex: 1, padding: spacing.md, backgroundColor: colors.offWhite, gap: spacing.sm },
+  cameraPreview: { flex: 1 },
   label: {
     fontSize: 16,
     fontWeight: '600',
@@ -80,7 +98,7 @@ export const styles = StyleSheet.create({
     paddingVertical: spacing.sm,
     backgroundColor: colors.white,
     borderWidth: 1,
-    borderColor: colors.border,
+    borderColor: colors.muted,
     borderRadius: radii.sm,
     fontSize: 16,
     color: colors.ink,
@@ -92,7 +110,8 @@ export const styles = StyleSheet.create({
     paddingTop: spacing.md,
   },
   error: {
-    color: colors.danger,
+    color: colors.danger, fontSize: 15, lineHeight: 21,
+    borderLeftColor: colors.danger, borderLeftWidth: 3, paddingLeft: spacing.md,
   },
   privacyCover: {
     ...StyleSheet.absoluteFillObject,

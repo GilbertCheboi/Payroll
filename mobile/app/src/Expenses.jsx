@@ -1,5 +1,7 @@
 import React, { useRef, useState } from 'react';
-import { Button, Modal, Text, TextInput, View } from 'react-native';
+import { Modal, Text, View } from 'react-native';
+import PayrollButton from './ui/PayrollButton';
+import PayrollTextInput from './ui/PayrollTextInput';
 import { Camera, CameraType } from 'react-native-camera-kit';
 import { errorCodes, isErrorWithCode, pick, types } from '@react-native-documents/picker';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -8,6 +10,7 @@ import { requestCamera } from './nativeTools';
 const maxReceiptBytes = 5 * 1024 * 1024;
 const categories = { transport: 'Transport', lunch: 'Lunch', other: 'Other' };
 const methods = { mpesa: 'M-Pesa', bank: 'Bank transfer', cash: 'Cash' };
+const reviewVariants = { approved: 'primary', returned: 'secondary', rejected: 'danger' };
 const statuses = {
   draft: 'Draft', submitted: 'Submitted', returned: 'Returned for correction',
   rejected: 'Rejected', approved: 'Approved · Awaiting reimbursement', reimbursed: 'Reimbursed',
@@ -113,90 +116,109 @@ export default function Expenses({ request, submit, busy, styles, profile, openD
   }
 
   const input = (label, value, change, options = {}) => (
-    <TextInput accessibilityLabel={label} placeholder={label} value={value} onChangeText={change}
-      style={styles.input} editable={!busy} {...options} />
+    <View style={styles.field}>
+      <Text style={styles.label}>{label}</Text>
+      <PayrollTextInput accessibilityLabel={label} placeholder={label} value={value} onChangeText={change}
+        style={styles.input} editable={!busy} {...options} />
+    </View>
   );
-  const choose = (choices, current, change) => Object.entries(choices).map(([value, label]) =>
-    <Button key={value} title={label} disabled={busy || current === value} onPress={() => change(value)} />);
-  const draftForm = (!selected || editable) && <>
+  const choose = (choices, current, change) => (
+    <View style={styles.choices}>
+      {Object.entries(choices).map(([value, label]) => (
+        <PayrollButton key={value} variant="secondary" style={styles.choice}
+          title={current === value ? `✓ ${label}` : label}
+          disabled={busy || current === value} onPress={() => change(value)} />
+      ))}
+    </View>
+  );
+  const draftForm = (!selected || editable) && <View style={styles.group}>
+    <Text style={styles.sectionTitle}>{selected ? 'Edit claim details' : 'New claim'}</Text>
     {input('Duty purpose', purpose, setPurpose, { maxLength: 250 })}
     {input('Duty date (YYYY-MM-DD)', dutyDate, setDutyDate)}
-    <Button title={selected ? 'Save claim details' : 'Create draft claim'}
+    <PayrollButton title={selected ? 'Save claim details' : 'Create draft claim'}
       disabled={busy || !purpose.trim() || !dutyDate} onPress={saveDraft} />
-  </>;
+  </View>;
 
   return (
-    <View style={styles.group}>
-      <Text style={styles.label}>{profile.role === 'ACCOUNTANT' ? 'Expenses and approvals' : 'Duty expenses'}</Text>
-      <Button title="Load claims" disabled={busy} onPress={() => submit(refresh)} />
-      {claims?.map(claim => (
-        <Button key={claim.id} title={`${claim.purpose} · ${statuses[claim.status]}`}
-          disabled={busy || claim.id === selected?.id} onPress={() => open(claim)} />
-      ))}
-      {selected && <Button title="New claim" disabled={busy} onPress={() => open(null)} />}
+    <>
+      <Text accessibilityRole="header" style={styles.heading}>{profile.role === 'ACCOUNTANT' ? 'Expenses and approvals' : 'Duty expenses'}</Text>
+      <View style={styles.group}>
+        <Text style={styles.sectionTitle}>Claims</Text>
+        <PayrollButton variant="secondary" title="Load claims" disabled={busy} onPress={() => submit(refresh)} />
+        {claims?.length === 0 && <Text style={styles.empty}>No claims yet.</Text>}
+        {claims?.map(claim => (
+          <PayrollButton variant="secondary" key={claim.id} title={`${claim.purpose} · ${statuses[claim.status]}`}
+            disabled={busy || claim.id === selected?.id} onPress={() => open(claim)} />
+        ))}
+        {selected && <PayrollButton variant="secondary" title="New claim" disabled={busy} onPress={() => open(null)} />}
+      </View>
       {draftForm}
-      {selected && <>
-        <Text style={styles.label}>{selected.purpose} · {statuses[selected.status]}</Text>
-        <Text>{selected.employee_name} · {selected.duty_date}</Text>
-        <Text>Total {selected.currency} {selected.total}</Text>
+      {selected && <View style={styles.group}>
+        <Text style={styles.sectionTitle}>{selected.purpose}</Text>
+        <Text style={styles.status}>{statuses[selected.status]}</Text>
+        <Text style={styles.detail}>{selected.employee_name} · {selected.duty_date}</Text>
+        <Text style={styles.label}>Total {selected.currency} {selected.total}</Text>
         {selected.reviews.map(review => (
-          <Text key={review.recorded_at}>{statuses[review.decision]}{review.note ? ` · ${review.note}` : ''}</Text>
+          <Text style={styles.body} key={review.recorded_at}>{statuses[review.decision]}{review.note ? ` · ${review.note}` : ''}</Text>
         ))}
         {selected.lines.map(line => (
           <View key={line.id} style={styles.record}>
-            <Text>{categories[line.category]} · {selected.currency} {line.amount}</Text>
-            {!!line.description && <Text>{line.description}</Text>}
-            <Button title="Open receipt" disabled={busy} onPress={() => openDocument(
+            <Text style={styles.body}>{categories[line.category]} · {selected.currency} {line.amount}</Text>
+            {!!line.description && <Text style={styles.body}>{line.description}</Text>}
+            <PayrollButton variant="secondary" title="Open receipt" disabled={busy} onPress={() => openDocument(
               path + `lines/${line.id}/receipt/`, `receipt-${selected.id}-${line.id}`, line.receipt_type,
             )} />
-            {editable && <Button title="Remove line" disabled={busy} onPress={() => removeLine(line.id)} />}
+            {editable && <PayrollButton variant="danger" title="Remove line" disabled={busy} onPress={() => removeLine(line.id)} />}
           </View>
         ))}
         {editable && <>
-          <Text style={styles.label}>Add expense line</Text>
+          <Text style={styles.sectionTitle}>Add expense line</Text>
+          <Text style={styles.label}>Category</Text>
           {choose(categories, category, setCategory)}
           {input('Amount', amount, setAmount, { keyboardType: 'decimal-pad' })}
           {input('Description', description, setDescription, { maxLength: 200 })}
-          <Button title="Attach receipt file" disabled={busy} onPress={attachFile} />
-          <Button title="Photograph receipt" disabled={busy} onPress={() => submit(async () => {
+          <PayrollButton variant="secondary" title="Attach receipt file" disabled={busy} onPress={attachFile} />
+          <PayrollButton variant="secondary" title="Photograph receipt" disabled={busy} onPress={() => submit(async () => {
             await requestCamera();
             setCameraOpen(true);
           })} />
-          {attachment && <Text>{attachment.name}</Text>}
-          <Button title="Add line" disabled={busy || !amount || !attachment} onPress={addLine} />
-          <Button title="Submit for approval" disabled={busy || !selected.lines.length}
+          {attachment && <Text style={styles.body}>{attachment.name}</Text>}
+          <PayrollButton title="Add line" disabled={busy || !amount || !attachment} onPress={addLine} />
+          <PayrollButton title="Submit for approval" disabled={busy || !selected.lines.length}
             onPress={() => updateClaim(path + 'submit/', { body: {} })} />
         </>}
         {reviewer && selected.status === 'submitted' && <>
           {input('Review note', note, setNote, { maxLength: 500 })}
           {Object.entries({ approved: 'Approve', returned: 'Return for correction', rejected: 'Reject' })
             .map(([decision, label]) => (
-              <Button key={decision} title={label} disabled={busy || (decision !== 'approved' && !note.trim())}
+              <PayrollButton key={decision} title={label} variant={reviewVariants[decision]}
+                disabled={busy || (decision !== 'approved' && !note.trim())}
                 onPress={() => updateClaim(path + 'review/', { body: { decision, note } })} />
             ))}
         </>}
         {reviewer && selected.status === 'approved' && <>
-          <Text style={styles.label}>Record full reimbursement</Text>
+          <Text style={styles.sectionTitle}>Record full reimbursement</Text>
+          <Text style={styles.label}>Payment method</Text>
           {choose(methods, method, setMethod)}
           {input('Payment date (YYYY-MM-DD)', paidOn, setPaidOn)}
           {input('Payment reference (optional)', reference, setReference, { maxLength: 100 })}
-          <Button title="Record reimbursement" disabled={busy || !paidOn} onPress={() => updateClaim(
+          <PayrollButton title="Record reimbursement" disabled={busy || !paidOn} onPress={() => updateClaim(
             path + 'reimburse/', { body: { method, paid_on: paidOn, reference } },
           )} />
         </>}
-        {selected.reimbursement && <Text>
+        {selected.reimbursement && <Text style={styles.body}>
           Paid {selected.currency} {selected.reimbursement.amount} by {methods[selected.reimbursement.method]}
           {' on '}{selected.reimbursement.paid_on}
           {selected.reimbursement.reference ? ` · ${selected.reimbursement.reference}` : ''}
         </Text>}
-      </>}
+      </View>}
       <Modal visible={cameraOpen} onRequestClose={() => setCameraOpen(false)}>
-        <SafeAreaView style={{ flex: 1 }}>
-          {cameraOpen && <Camera ref={camera} style={{ flex: 1 }} cameraType={CameraType.Back} />}
-          <Button title="Take receipt photo" disabled={busy} onPress={capturePhoto} />
-          <Button title="Cancel photo" disabled={busy} onPress={() => setCameraOpen(false)} />
+        <SafeAreaView style={styles.cameraSurface}>
+          {cameraOpen && <Camera ref={camera} style={styles.cameraPreview} cameraType={CameraType.Back} />}
+          <PayrollButton title="Take receipt photo" disabled={busy} onPress={capturePhoto} />
+          <PayrollButton variant="secondary" title="Cancel photo" disabled={busy} onPress={() => setCameraOpen(false)} />
         </SafeAreaView>
       </Modal>
-    </View>
+    </>
   );
 }
