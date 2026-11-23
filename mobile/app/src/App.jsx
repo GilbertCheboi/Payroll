@@ -1,12 +1,17 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  ActivityIndicator, AppState, Button, ScrollView, StyleSheet, Text, TextInput, View,
+  ActivityIndicator, AppState, Keyboard, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, View,
 } from 'react-native';
 import * as Keychain from 'react-native-keychain';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { createApi } from './api.mjs';
 import { payrollApiUrl } from './config';
 import { checkPin, isPin } from './pin.mjs';
+import HomeDashboard from './HomeDashboard';
+import PayrollNavigation, { primaryPages } from './ui/PayrollNavigation';
+import PayrollButton from './ui/PayrollButton';
+import PayrollTextInput from './ui/PayrollTextInput';
+import { colors, radii, spacing, styles } from './theme';
 import Attendance from './Attendance';
 import AccountAccess from './AccountAccess';
 import Expenses from './Expenses';
@@ -37,6 +42,7 @@ function PayrollApp() {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [page, setPage] = useState('home');
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [organization, setOrganization] = useState(null);
   const [profile, setProfile] = useState(null);
   const [year, setYear] = useState(String(new Date().getFullYear()));
@@ -66,6 +72,7 @@ function PayrollApp() {
     api.restore();
     setProfile(null);
     setPage('home');
+    setDrawerOpen(false);
     setOrganization(null);
     setRecords(null);
     setSummary(null);
@@ -204,139 +211,135 @@ function PayrollApp() {
     });
   }
 
+  const manager = ['ADMIN', 'HR'].includes(profile?.role);
+  const admin = profile?.role === 'ADMIN';
+  const availablePages = {
+    ...primaryPages,
+    profile: 'Profile',
+    ...(manager && { employees: 'Employees', departments: 'Departments', payroll: 'Payroll runs', reports: 'Reports' }),
+    ...(admin && { hr: 'HR accounts', sites: 'Work sites and access', billing: 'Billing' }),
+  };
+
+  function navigate(nextPage) {
+    if (busy || !availablePages[nextPage]) return;
+    Keyboard.dismiss();
+    setDrawerOpen(false);
+    setPage(nextPage);
+    setError('');
+  }
+
+  function selectOrganization(nextOrganization) {
+    setOrganization(nextOrganization);
+    setRecords(null);
+    setSummary(null);
+    setError('');
+    setDrawerOpen(false);
+  }
+
+  const feedback = <>
+    {busy && <ActivityIndicator accessibilityLabel="Loading" color={colors.green} />}
+    {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
+  </>;
+  const signedIn = mode === 'dashboard' && profile;
+  const pinMode = mode === 'setup' || mode === 'unlock';
+  const organizationKey = organization ?? 'default';
+
   return (
-    <View style={styles.safeArea}>
-    <ScrollView contentContainerStyle={styles.screen} keyboardShouldPersistTaps="handled">
-      <Text style={styles.brand}>Agrieldo Payroll</Text>
-      {mode === 'dashboard' && profile ? (
-        <>
-          <Text style={styles.heading}>Welcome, {profile.first_name || profile.username}</Text>
-          {['ADMIN', 'HR'].includes(profile.role) && profile.organizations?.length > 0 && (
-            <View style={styles.group}>
+    <KeyboardAvoidingView style={styles.safeArea} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      {signedIn ? (
+        <PayrollNavigation activePage={page} {...{ availablePages, drawerOpen, busy }}
+          onNavigate={navigate} onOpenDrawer={() => { Keyboard.dismiss(); setDrawerOpen(true); }}
+          onCloseDrawer={() => setDrawerOpen(false)} onSignOut={() => { setDrawerOpen(false); return signOut(); }}
+          onLockApp={() => { clearScreen('unlock'); setError(''); }}
+          organizationPicker={manager && profile.organizations?.length > 0 && (
+            <View style={localStyles.organizationPicker}>
               <Text style={styles.label}>Organization</Text>
-              <Button title="Default organization" disabled={busy || organization === null}
-                onPress={() => { setOrganization(null); setRecords(null); setSummary(null); }} />
+              <PayrollButton title="Default organization" variant="secondary" disabled={busy || organization === null}
+                onPress={() => selectOrganization(null)} />
               {profile.organizations.map(company => (
-                <Button key={company.id} title={company.name} disabled={busy || organization === company.id}
-                  onPress={() => { setOrganization(company.id); setRecords(null); setSummary(null); }} />
+                <PayrollButton key={company.id} title={company.name} variant="secondary"
+                  disabled={busy || organization === company.id} onPress={() => selectOrganization(company.id)} />
               ))}
             </View>
-          )}
-          <View style={styles.navigation}>
-            {Object.entries({
-              home: 'Dashboard', leave: 'Leave', expenses: 'Expenses', profile: 'Profile',
-              ...(['ADMIN', 'HR'].includes(profile.role) ? {
-                employees: 'Employees', departments: 'Departments', payroll: 'Payroll runs', reports: 'Reports',
-              } : {}),
-              ...(profile.role === 'ADMIN' ? { hr: 'HR accounts', sites: 'Work sites and access', billing: 'Billing' } : {}),
-            }).map(([key, label]) => <Button key={key} title={label} disabled={busy || page === key}
-              onPress={() => { setPage(key); setError(''); }} />)}
-          </View>
-          {page === 'home' && <>
-          <View style={styles.group}>
-            <Text style={styles.label}>Payroll overview</Text>
-            <Button title="Load overview" disabled={busy} onPress={() => submit(async () =>
-              setSummary((await request('dashboard/summary/')).metrics))} />
-            {summary && Object.entries(summary).map(([key, value]) => (
-              <Text key={key}>{key.replace(/([A-Z])/g, ' $1').replace(/^./, letter => letter.toUpperCase())}  {value}</Text>
-            ))}
-          </View>
-          <Attendance key={organization ?? 'default'} {...{ request, submit, busy, styles }} />
-          <View style={styles.group}>
-            <Text style={styles.label}>Pay history</Text>
-            <Button title="Load pay history" onPress={loadPayroll} disabled={busy} />
-            {records?.length === 0 && <Text>No processed payslips are available.</Text>}
-            {records?.map((record) => (
-              <View key={record.id} style={styles.record}>
-                <Text style={styles.label}>{record.payroll_run_name}</Text>
-                <Text>{record.payroll_start_date}</Text>
-                <Text>Net pay  {record.net_pay}</Text>
-                <Button title="Download payslip (PDF)" disabled={busy} onPress={() =>
-                  openDocument(`payroll-records/${record.id}/payslip/`, `payslip-${record.id}`)} />
-              </View>
-            ))}
-          </View>
-          <View style={styles.group}>
-            <Text style={styles.label}>P9 tax certificate</Text>
-            <TextInput accessibilityLabel="Tax year" style={styles.input} value={year}
-              onChangeText={setYear} keyboardType="number-pad" maxLength={4} />
-            <Button title="Download P9 (PDF)" disabled={busy || !/^[0-9]{4}$/.test(year)}
-              onPress={() => openDocument(`payroll-records/p9/pdf/?year=${year}`, `p9-${year}-${profile.id}-${organization ?? "default"}`)} />
-          </View>
-          </>}
-          {page === 'leave' && <Leave key={organization ?? 'default'} {...{ request, submit, busy, styles, profile }} />}
-          {page === 'expenses' && <Expenses key={organization ?? 'default'}
-            {...{ request, submit, busy, styles, profile, openDocument }} />}
-          {page === 'sites' && profile.role === 'ADMIN' && <WorkSites key={organization ?? 'default'}
-            {...{ request, submit, busy, styles, openDocument }} />}
-          {page === 'profile' && <Profile key={organization ?? 'default'} {...{ request, submit, busy, styles, profile, setProfile }} />}
-          {['employees', 'departments', 'payroll', 'hr'].includes(page) && (
-            <Records key={page + (organization ?? 'default')} resource={page} {...{ request, submit, busy, styles }} />
-          )}
-          {page === 'billing' && <Billing key={organization ?? 'default'} {...{ request, submit, busy, styles }} />}
-          {page === 'reports' && <Reports key={organization ?? 'default'} {...{ request, submit, busy, styles, openDocument }} />}
-          <Button title="Lock app" disabled={busy} onPress={() => {
-            clearScreen('unlock');
-            setError('');
-          }} />
-          <Button title="Sign out" onPress={signOut} disabled={busy} />
-        </>
-      ) : mode === 'setup' || mode === 'unlock' ? (
-        <>
-          <Text style={styles.heading}>{mode === 'setup' ? 'Set your PIN' : 'Unlock payroll'}</Text>
-          <Text style={styles.label}>Four-digit PIN</Text>
-          <TextInput accessibilityLabel="Four-digit PIN" secureTextEntry keyboardType="number-pad"
-            maxLength={4} editable={!busy} onChangeText={setPin} value={pin} style={styles.input} />
-          {mode === 'setup' && (
-            <>
-              <Text style={styles.label}>Confirm PIN</Text>
-              <TextInput accessibilityLabel="Confirm PIN" secureTextEntry keyboardType="number-pad"
-                maxLength={4} editable={!busy} onChangeText={setConfirmation} value={confirmation} style={styles.input} />
-            </>
-          )}
-          <Button title={mode === 'setup' ? 'Save PIN' : 'Unlock'}
-            disabled={busy || !isPin(pin) || (mode === 'setup' && !isPin(confirmation))}
-            onPress={mode === 'setup' ? setUpPin : unlock} />
-          <Button title="Use account password" disabled={busy} onPress={signOut} />
-        </>
-      ) : mode === 'register' || mode === 'recovery' ? (
-        <AccountAccess key={mode} {...{ mode, api, submit, busy, styles }}
-          onBack={() => { setMode('password'); setError(''); }}
-          onRegistered={account => { setUsername(account); setPassword(''); setMode('password'); }} />
+          )}>
+          {(busy || !!error) && <View style={localStyles.feedback}>{feedback}</View>}
+          <ScrollView key={page} contentContainerStyle={styles.screen} keyboardShouldPersistTaps="handled">
+            {page === 'home' && <HomeDashboard {...{ profile, summary, records, organization, busy, year, availablePages }}
+              onYearChange={setYear} onNavigate={navigate}
+              onLoadOverview={() => submit(async () => setSummary((await request('dashboard/summary/')).metrics))}
+              onLoadPayroll={loadPayroll}
+              onPayslip={id => openDocument(`payroll-records/${id}/payslip/`, `payslip-${id}`)}
+              onP9={() => openDocument(`payroll-records/p9/pdf/?year=${year}`, `p9-${year}-${profile.id}-${organizationKey}`)} />}
+            {page === 'attendance' && <Attendance key={organizationKey} {...{ request, submit, busy, styles }} />}
+            {page === 'leave' && <Leave key={organizationKey} {...{ request, submit, busy, styles, profile }} />}
+            {page === 'expenses' && <Expenses key={organizationKey} {...{ request, submit, busy, styles, profile, openDocument }} />}
+            {page === 'sites' && admin && <WorkSites key={organizationKey} {...{ request, submit, busy, styles, openDocument }} />}
+            {page === 'profile' && <Profile key={organizationKey} {...{ request, submit, busy, styles, profile, setProfile }} />}
+            {availablePages[page] && ['employees', 'departments', 'payroll', 'hr'].includes(page) && (
+              <Records key={organizationKey} resource={page} {...{ request, submit, busy, styles }} />
+            )}
+            {page === 'billing' && admin && <Billing key={organizationKey} {...{ request, submit, busy, styles }} />}
+            {page === 'reports' && manager && <Reports key={organizationKey} {...{ request, submit, busy, styles, openDocument }} />}
+          </ScrollView>
+        </PayrollNavigation>
       ) : (
-        <>
-          <Text style={styles.heading}>Sign in</Text>
-          <Text style={styles.label}>Username or phone number</Text>
-          <TextInput accessibilityLabel="Username or phone number" autoCapitalize="none"
-            autoComplete="username" onChangeText={setUsername} value={username} style={styles.input} />
-          <Text style={styles.label}>Password</Text>
-          <TextInput accessibilityLabel="Password" secureTextEntry autoComplete="current-password"
-            onChangeText={setPassword} value={password} style={styles.input} />
-          <Button title="Sign in" onPress={signIn} disabled={busy || !username.trim() || !password} />
-          <Button title="Forgot password" disabled={busy} onPress={() => { setError(''); setMode('recovery'); }} />
-          <Button title="Set up an organization" disabled={busy} onPress={() => { setError(''); setMode('register'); }} />
-        </>
+        <ScrollView contentContainerStyle={[styles.screen, localStyles.accessScreen]} keyboardShouldPersistTaps="handled">
+          <View style={localStyles.brandPanel}>
+            <Text style={localStyles.brand}>Agrieldo Payroll</Text>
+          </View>
+          {pinMode ? (
+            <View style={styles.group}>
+              <Text style={styles.heading}>{mode === 'setup' ? 'Set your PIN' : 'Unlock payroll'}</Text>
+              <Text style={styles.label}>Four-digit PIN</Text>
+              <PayrollTextInput accessibilityLabel="Four-digit PIN" secureTextEntry keyboardType="number-pad"
+                maxLength={4} editable={!busy} onChangeText={setPin} value={pin} />
+              {mode === 'setup' && <>
+                <Text style={styles.label}>Confirm PIN</Text>
+                <PayrollTextInput accessibilityLabel="Confirm PIN" secureTextEntry keyboardType="number-pad"
+                  maxLength={4} editable={!busy} onChangeText={setConfirmation} value={confirmation} />
+              </>}
+              <PayrollButton title={mode === 'setup' ? 'Save PIN' : 'Unlock'}
+                disabled={busy || !isPin(pin) || (mode === 'setup' && !isPin(confirmation))}
+                onPress={mode === 'setup' ? setUpPin : unlock} />
+              <PayrollButton title="Use account password" variant="secondary" disabled={busy} onPress={signOut} />
+            </View>
+          ) : mode === 'register' || mode === 'recovery' ? (
+            <AccountAccess key={mode} {...{ mode, api, submit, busy, styles }}
+              onBack={() => { setMode('password'); setError(''); }}
+              onRegistered={account => { setUsername(account); setPassword(''); setMode('password'); }} />
+          ) : (
+            <View style={styles.group}>
+              <Text style={styles.heading}>Sign in</Text>
+              <Text style={styles.label}>Username or phone number</Text>
+              <PayrollTextInput accessibilityLabel="Username or phone number" autoCapitalize="none"
+                autoComplete="username" onChangeText={setUsername} value={username} />
+              <Text style={styles.label}>Password</Text>
+              <PayrollTextInput accessibilityLabel="Password" secureTextEntry autoComplete="current-password"
+                onChangeText={setPassword} value={password} />
+              <PayrollButton title="Sign in" onPress={signIn} disabled={busy || !username.trim() || !password} />
+              <PayrollButton title="Forgot password" variant="secondary" disabled={busy}
+                onPress={() => { setError(''); setMode('recovery'); }} />
+              <PayrollButton title="Set up an organization" variant="secondary" disabled={busy}
+                onPress={() => { setError(''); setMode('register'); }} />
+            </View>
+          )}
+          {feedback}
+        </ScrollView>
       )}
-      {busy && <ActivityIndicator accessibilityLabel="Loading" />}
-      {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
-    </ScrollView>
-    {!foreground && <View style={styles.privacyCover}>
-      <Text style={styles.brand}>Agrieldo Payroll</Text>
-    </View>}
-    </View>
+      {!foreground && <View style={styles.privacyCover}>
+        <Text style={styles.brand}>Agrieldo Payroll</Text>
+      </View>}
+    </KeyboardAvoidingView>
   );
 }
 
-const styles = StyleSheet.create({
-  privacyCover: { ...StyleSheet.absoluteFillObject, alignItems: 'center', justifyContent: 'center', backgroundColor: '#f6f9fc' },
-  safeArea: { flex: 1, backgroundColor: '#f6f9fc' },
-  screen: { flexGrow: 1, paddingHorizontal: 24, paddingTop: 24, paddingBottom: 32, gap: 14, backgroundColor: '#f6f9fc' },
-  brand: { fontSize: 16, fontWeight: '700', color: '#255779' },
-  heading: { fontSize: 30, fontWeight: '700', color: '#172b3a' },
-  label: { fontSize: 16, fontWeight: '600', color: '#172b3a' },
-  input: { minHeight: 48, backgroundColor: '#fff', borderWidth: 1, borderColor: '#8498a9', borderRadius: 8, paddingHorizontal: 12, color: '#172b3a' },
-  navigation: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  group: { padding: 16, gap: 12, backgroundColor: '#fff', borderRadius: 12 },
-  record: { gap: 4, borderTopWidth: 1, borderColor: '#dae3eb', paddingTop: 12 },
-  error: { color: '#a32525' },
+const localStyles = StyleSheet.create({
+  feedback: { paddingHorizontal: spacing.xl, paddingVertical: spacing.sm, backgroundColor: colors.offWhite },
+  organizationPicker: { gap: spacing.sm, paddingVertical: spacing.md },
+  accessScreen: { justifyContent: 'center' },
+  brandPanel: {
+    paddingHorizontal: spacing.xl, paddingVertical: spacing.xxl, backgroundColor: colors.navyDeep,
+    borderRadius: radii.lg, borderLeftColor: colors.orange, borderLeftWidth: spacing.xs,
+  },
+  brand: { color: colors.white, fontSize: 25, fontWeight: '700' },
 });
