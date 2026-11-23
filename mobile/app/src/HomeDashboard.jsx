@@ -19,12 +19,9 @@ const metricLabels = {
 };
 
 export default function HomeDashboard({
-  profile, summary, records, organization, busy, year, availablePages,
+  profile, summary, records, organizationName, busy, year, availablePages,
   onYearChange, onNavigate, onLoadOverview, onLoadPayroll, onPayslip, onP9,
 }) {
-  const organizationName = organization == null ? profile.organization_name :
-    profile.organizations?.find(company => company.id === organization)?.name;
-
   return (
     <>
       <View style={s.hero}>

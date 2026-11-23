@@ -31,7 +31,7 @@ export function Fields({ fields, values, setValues, styles, busy }) {
   ));
 }
 
-export function Profile({ profile, setProfile, organization, request, submit, busy, styles }) {
+export function Profile({ profile, defaultOrganizationName, onProfileSaved, onOrganizationSaved, request, submit, busy, styles }) {
   const fields = { first_name: 'First name', last_name: 'Last name', email: 'Email', phone_number: 'Phone number',
     password: 'New password (optional)' };
   const [values, setValues] = useState(valueFields(fields, profile));
@@ -39,31 +39,17 @@ export function Profile({ profile, setProfile, organization, request, submit, bu
   const [message, setMessage] = useState('');
   const [organizationMessage, setOrganizationMessage] = useState('');
 
-  function updateOrganizationDetails(updated) {
-    setCompany(updated);
-    setProfile(current => {
-      const companies = current.organizations || [];
-      const defaultMatches = companies.filter(item => item.name === current.organization_name);
-      const isDefault = organization == null || (defaultMatches.length === 1 && defaultMatches[0].id === updated.id);
-      return {
-        ...current,
-        organization_name: isDefault ? updated.name : current.organization_name,
-        organizations: companies.map(item => item.id === updated.id ? updated : item),
-      };
-    });
-  }
-
   return <>
     <Text accessibilityRole="header" style={styles.heading}>My profile</Text>
     <View style={styles.group}>
       <Text style={styles.sectionTitle}>Account details</Text>
-      <Text style={styles.detail}>{profile.username} · {profile.organization_name || 'No organization'}</Text>
+      <Text style={styles.detail}>{profile.username} · {defaultOrganizationName || 'No organization'}</Text>
       <Fields {...{ fields, values, setValues, styles, busy }} />
       <PayrollButton title="Save profile" disabled={busy} onPress={() => submit(async () => {
         const { password, phone_number, ...contact } = values;
         const body = { ...contact, phone_number: phone_number || null, ...(password ? { password } : {}) };
         const updated = await request('accounts/me/', { method: 'PATCH', body });
-        setProfile(updated);
+        await onProfileSaved(updated);
         setValues(valueFields(fields, updated));
         setMessage('Profile saved.');
       })} />
@@ -76,7 +62,9 @@ export function Profile({ profile, setProfile, organization, request, submit, bu
       {company && <>
         <Fields fields={companyFields} values={company} setValues={setCompany} {...{ styles, busy }} />
         <PayrollButton title="Save organization settings" disabled={busy} onPress={() => submit(async () => {
-          updateOrganizationDetails(await request('accounts/organization/', { method: 'PATCH', body: valueFields(companyFields, company) }));
+          const updated = await request('accounts/organization/', { method: 'PATCH', body: valueFields(companyFields, company) });
+          setCompany(updated);
+          onOrganizationSaved(updated);
           setOrganizationMessage('Organization settings saved.');
         })} />
         {!!organizationMessage && <Text style={styles.notice} accessibilityLiveRegion="polite">{organizationMessage}</Text>}

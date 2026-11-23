@@ -45,6 +45,7 @@ function PayrollApp() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [organization, setOrganization] = useState(null);
   const [profile, setProfile] = useState(null);
+  const [defaultOrganization, setDefaultOrganization] = useState(null);
   const [year, setYear] = useState(String(new Date().getFullYear()));
   const [summary, setSummary] = useState(null);
   const [records, setRecords] = useState(null);
@@ -71,6 +72,7 @@ function PayrollApp() {
   function clearScreen(nextMode) {
     api.restore();
     setProfile(null);
+    setDefaultOrganization(null);
     setPage('home');
     setDrawerOpen(false);
     setOrganization(null);
@@ -147,7 +149,7 @@ function PayrollApp() {
       await api.signIn(username.trim(), password);
       setPassword('');
       const account = await api.request('accounts/me/');
-      setProfile(account);
+      await applyProfile(account);
       setMode('setup');
     });
   }
@@ -177,7 +179,7 @@ function PayrollApp() {
       try {
         const account = await api.request('accounts/me/');
         await saveSession();
-        setProfile(account);
+        await applyProfile(account);
         setMode('dashboard');
       } catch (failure) {
         if (failure.status === 401) {
@@ -195,6 +197,33 @@ function PayrollApp() {
     const result = await api.request(path, { organization, ...options });
     await saveSession();
     return result;
+  }
+
+  async function refreshDefaultOrganization() {
+    try {
+      // Omitting the tenant header lets the API resolve the primary or first membership.
+      const company = await api.request('accounts/organization/');
+      setDefaultOrganization(company);
+    } catch (failure) {
+      if (failure.status === 401) throw failure;
+      if (failure.status === 404) setDefaultOrganization(null);
+      else setError(failure.message);
+    }
+    await saveSession();
+  }
+
+  async function applyProfile(account) {
+    if (['ADMIN', 'HR'].includes(account.role)) await refreshDefaultOrganization();
+    setProfile(account);
+  }
+
+  function rememberOrganization(updated) {
+    setDefaultOrganization(current =>
+      organization == null || current?.id === updated.id ? updated : current);
+    setProfile(current => ({
+      ...current,
+      organizations: current.organizations?.map(item => item.id === updated.id ? updated : item),
+    }));
   }
 
   function loadPayroll() {
@@ -234,6 +263,7 @@ function PayrollApp() {
     setSummary(null);
     setError('');
     setDrawerOpen(false);
+    if (nextOrganization == null) return submit(refreshDefaultOrganization);
   }
 
   const feedback = <>
@@ -244,7 +274,7 @@ function PayrollApp() {
   const pinMode = mode === 'setup' || mode === 'unlock';
   const organizationKey = organization ?? 'default';
   const organizationName = organization == null
-    ? profile?.organization_name
+    ? defaultOrganization?.name ?? profile?.organization_name
     : profile?.organizations?.find(company => company.id === organization)?.name;
 
   return (
@@ -268,7 +298,7 @@ function PayrollApp() {
           )}>
           {(busy || !!error) && <View style={localStyles.feedback}>{feedback}</View>}
           <ScrollView style={localStyles.page} key={page} contentContainerStyle={styles.screen} keyboardShouldPersistTaps="handled">
-            {page === 'home' && <HomeDashboard {...{ profile, summary, records, organization, busy, year, availablePages }}
+            {page === 'home' && <HomeDashboard {...{ profile, summary, records, organizationName, busy, year, availablePages }}
               onYearChange={setYear} onNavigate={navigate}
               onLoadOverview={() => submit(async () => setSummary((await request('dashboard/summary/')).metrics))}
               onLoadPayroll={loadPayroll}
@@ -278,7 +308,9 @@ function PayrollApp() {
             {page === 'leave' && <Leave key={organizationKey} {...{ request, submit, busy, styles, profile }} />}
             {page === 'expenses' && <Expenses key={organizationKey} {...{ request, submit, busy, styles, profile, openDocument }} />}
             {page === 'sites' && admin && <WorkSites key={organizationKey} {...{ request, submit, busy, styles, openDocument }} />}
-            {page === 'profile' && <Profile key={organizationKey} {...{ request, submit, busy, styles, profile, setProfile, organization }} />}
+            {page === 'profile' && <Profile key={organizationKey} {...{ request, submit, busy, styles, profile }}
+              defaultOrganizationName={defaultOrganization?.name ?? profile.organization_name}
+              onProfileSaved={applyProfile} onOrganizationSaved={rememberOrganization} />}
             {availablePages[page] && ['employees', 'departments', 'payroll', 'hr'].includes(page) && (
               <Records key={organizationKey} resource={page} {...{ request, submit, busy, styles }} />
             )}
