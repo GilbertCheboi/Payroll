@@ -9,6 +9,8 @@ export default function Layout({
   onLogout,
   orgName,
   userRole,
+  orgRoles,
+  unread,
   organizations,
   onOrganizationChange,
   organizationId,
@@ -33,13 +35,14 @@ export default function Layout({
         onLogout={onLogout}
         orgName={orgName}
         userRole={userRole}
+        orgRoles={orgRoles}
         organizations={organizations}
         onOrganizationChange={onOrganizationChange}
         organizationId={organizationId}
         billingLocked={billingLocked}
       />
       <div className="flex-1 min-h-screen flex flex-col">
-        <Navbar onMenuClick={() => setMobileMenuOpen(true)} />
+        <Navbar onMenuClick={() => setMobileMenuOpen(true)} onNotifications={() => onNavigate("notifications")} unread={unread} />
         {mobileMenuOpen && (
           <button
             type="button"
@@ -57,6 +60,7 @@ export default function Layout({
             onLogout={onLogout}
             orgName={orgName}
             userRole={userRole}
+            orgRoles={orgRoles}
             organizations={organizations}
             onOrganizationChange={onOrganizationChange}
             organizationId={organizationId}

@@ -29,6 +29,7 @@ from .password_reset_sms import request_phone_reset_code, verify_phone_reset_cod
 from payroll.permissions import BillingAccessPermission
 from payroll.serializers import OrganizationSerializer
 from payroll.tenancy import active_organization
+from payroll.organization_access import has_role, require_roles
 
 User = get_user_model()
 logger = logging.getLogger(__name__)
@@ -137,9 +138,9 @@ class UserManagementViewSet(viewsets.ModelViewSet):
     def initial(self, request, *args, **kwargs):
         super().initial(request, *args, **kwargs)
         if self.action in ('create', 'update', 'partial_update', 'destroy'):
-            if request.user.role not in ('ADMIN', 'HR') or not active_organization(request):
+            if not has_role(request.user, active_organization(request), 'ADMIN', 'HR'):
                 raise PermissionDenied('Only administrators and HR can manage accounts.')
-            if request.user.role != 'ADMIN' and request.data.get('role') in ('ADMIN', 'ACCOUNTANT'):
+            if not has_role(request.user, active_organization(request), 'ADMIN') and (set(request.data) & {'role', 'roles', 'membership', 'memberships', 'organization', 'organizations', 'is_active'}):
                 raise PermissionDenied('Only administrators can assign that role.')
 
     def perform_create(self, serializer):
@@ -156,10 +157,11 @@ class UserManagementViewSet(viewsets.ModelViewSet):
         queryset = super().get_queryset()
         user = self.request.user
         organization = active_organization(self.request)
-        if user.role in ['ADMIN', 'HR'] and organization:
+        if has_role(user, organization, 'ADMIN', 'HR'):
             queryset = queryset.filter(organization=organization)
-            if user.role == 'HR':
-                queryset = queryset.exclude(role__in=('ADMIN', 'ACCOUNTANT'))
+            if not has_role(user, organization, 'ADMIN'):
+                from payroll.organization_access import roles_for
+                queryset = queryset.filter(pk__in=[account.pk for account in queryset if roles_for(account, organization).issubset({'EMPLOYEE', 'HR'})])
         else:
             queryset = queryset.filter(pk=user.pk)
         # Enable optional filtering via query parameters: /api/accounts/?role=HR
@@ -190,8 +192,8 @@ class UserManagementViewSet(viewsets.ModelViewSet):
             raise ValidationError(
                 {"detail": "Only the password can be updated in this reset session."}
             )
-        if 'role' in request.data:
-            raise PermissionDenied('Only administrators can change your account role.')
+        if set(request.data) & {'role', 'roles', 'membership', 'memberships', 'organization', 'organizations', 'is_active', 'payroll_profile'}:
+            raise PermissionDenied('Account authority and payroll details cannot be changed here.')
         if 'payroll_profile' in request.data:
             raise PermissionDenied('Use employee management to update payroll details.')
         serializer = self.get_serializer(request.user, data=request.data, partial=True)
@@ -204,7 +206,7 @@ class UserManagementViewSet(viewsets.ModelViewSet):
 
     @action(detail=False, methods=['get', 'patch'], url_path='organization')
     def organization_settings(self, request):
-        if request.user.role not in ['ADMIN', 'HR']:
+        if not has_role(request.user, active_organization(request), 'ADMIN'):
             return Response({'detail': 'Only admins and HR users can update organization settings.'}, status=403)
 
         organization = active_organization(request)

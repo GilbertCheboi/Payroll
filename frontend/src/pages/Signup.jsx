@@ -1,3 +1,4 @@
+import BrandLogo from "../components/BrandLogo";
 import React, { useState } from "react";
 import API from "../api";
 
@@ -104,6 +105,7 @@ export default function Signup({ onSuccess, onBack }) {
   return (
     <div className="flex min-h-screen items-center justify-center bg-slate-950 p-4">
       <div className="w-full max-w-2xl rounded-2xl border border-slate-800 bg-slate-900 p-6 shadow-xl sm:p-8">
+        <BrandLogo size={72} className="mb-4" />
         <h2 className="text-2xl font-bold text-white">Create your organization</h2>
         <p className="mb-6 mt-2 text-sm text-slate-400">
           Set up your workspace and administrator account.

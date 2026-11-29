@@ -1,0 +1,27 @@
+# Optional production overlay. Public client identifiers are not credentials.
+# Use together with docker-compose.yml; the private file stays outside Git.
+x-firebase-environment: &firebase-environment
+  FIREBASE_PROJECT_ID: agrieldo-payroll
+  FIREBASE_WEB_CONFIG: '{"projectId":"agrieldo-payroll","appId":"1:751749585842:web:2b213c255b5df927a222ab","storageBucket":"agrieldo-payroll.firebasestorage.app","apiKey":"AIzaSyCTtcscBee3Wz2PYuJI3_Gw5ECaTsS1il8","authDomain":"agrieldo-payroll.firebaseapp.com","messagingSenderId":"751749585842"}'
+  FIREBASE_WEB_VAPID_KEY: ${FIREBASE_WEB_VAPID_KEY:-BMcRZIObBDAHYENmuruz9qOXFir__k8MDKkTsKib40DxCMzV9F30gPdjrZsfOvjDhGS4N5e1dcBpRXIQ1WpJ_d8}
+  GOOGLE_APPLICATION_CREDENTIALS: /run/secrets/firebase-messaging.json
+
+x-firebase-secret: &firebase-secret
+  type: bind
+  source: ${FIREBASE_CREDENTIALS_FILE:-/home/gilly/.config/agrieldo-payroll/firebase-messaging.json}
+  target: /run/secrets/firebase-messaging.json
+  read_only: true
+  bind:
+    create_host_path: false
+
+services:
+  backend:
+    environment:
+      <<: *firebase-environment
+    volumes:
+      - *firebase-secret
+  operations_worker:
+    environment:
+      <<: *firebase-environment
+    volumes:
+      - *firebase-secret

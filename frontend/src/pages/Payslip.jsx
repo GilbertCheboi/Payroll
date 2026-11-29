@@ -3,7 +3,7 @@ import html2canvas from "html2canvas";
 import jsPDF from "jspdf";
 import API from "../api";
 
-export default function Payslip() {
+export default function Payslip({target,onTargetHandled}) {
   const [isDownloading, setIsDownloading] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -42,6 +42,12 @@ export default function Payslip() {
 
     fetchPayslipData();
   }, []);
+
+  useEffect(()=>{
+    if(!target||!payrollRecords.length)return;
+    const record=payrollRecords.find(row=>String(row.id)===String(target));
+    if(record){setSelectedRecord(record);onTargetHandled?.()}else setError('This payslip is unavailable in your current organization.');
+  },[target,payrollRecords]);
 
   const handlePeriodChange = (e) => {
     const recordId = Number(e.target.value);

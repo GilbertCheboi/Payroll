@@ -1,0 +1,15 @@
+# Credentials are supplied at runtime, never baked into application images.
+.env
+.env.*
+*.pem
+*.key
+*service-account*.json
+firebase-messaging.json
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.git/
+.pytest_cache/
+media/
+staticfiles/

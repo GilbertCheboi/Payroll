@@ -1,12 +1,18 @@
-import React, { useEffect, useRef, useState } from 'react';
+import BrandLogo from './ui/BrandLogo';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ActivityIndicator, AppState, Button, ScrollView, StyleSheet, Text, TextInput, View,
+  ActivityIndicator, AppState, Linking, Keyboard, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, View,
 } from 'react-native';
 import * as Keychain from 'react-native-keychain';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { createApi } from './api.mjs';
 import { payrollApiUrl } from './config';
 import { checkPin, isPin } from './pin.mjs';
+import HomeDashboard from './HomeDashboard';
+import PayrollNavigation, { primaryPages } from './ui/PayrollNavigation';
+import PayrollButton from './ui/PayrollButton';
+import PayrollTextInput from './ui/PayrollTextInput';
+import { colors, radii, spacing, styles } from './theme';
 import Attendance from './Attendance';
 import AccountAccess from './AccountAccess';
 import Expenses from './Expenses';
@@ -14,6 +20,13 @@ import Leave from './Leave';
 import WorkSites from './WorkSites';
 import { shareDocument } from './nativeTools';
 import { Billing, Profile, Records, Reports } from './Management';
+import NotificationCentre from './NotificationCentre';
+import ApprovalCentre from './ApprovalCentre';
+import OrganizationAdmin, { AcceptInvitation } from './OrganizationAdmin';
+import { approvalTarget } from './financeWorkflow.mjs';
+import { createPushLifecycle } from './pushLifecycle.mjs';
+import { pushNative, subscribePush } from './workforceNative';
+import { hasRole, rolesFor, notificationTarget, parseNotificationLink, uuidPattern } from './workforce.mjs';
 
 const service = 'com.agrieldo.payroll.session';
 
@@ -28,17 +41,33 @@ export default function App() {
 }
 
 function PayrollApp() {
-  const api = useRef(createApi(payrollApiUrl)).current;
+  const api = useMemo(() => createApi(payrollApiUrl), [payrollApiUrl]);
   const credential = useRef(null);
   const submitting = useRef(false);
+  const sessionEpoch = useRef(0);
+  const renderEpoch = sessionEpoch.current;
+  const credentialWrites = useRef(Promise.resolve());
+  const pushRegistration = useRef(null);
+  const latest = useRef({});
+  const [pushState, setPushState] = useState({ status: 'checking' });
+  const [unread, setUnread] = useState(0);
+  const [pendingLink, setPendingLink] = useState(null);
+  const [notification, setNotification] = useState(null);
+  const [notificationRecord, setNotificationRecord] = useState(null);
+  const push = useMemo(() => createPushLifecycle({ native: pushNative, subscribe: subscribePush,
+    onState: setPushState, onMessage: () => latest.current.refreshUnread?.(),
+    onRegistration: value => { pushRegistration.current = value; },
+  }), []);
   const [mode, setMode] = useState('password');
   const [pin, setPin] = useState('');
   const [confirmation, setConfirmation] = useState('');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [page, setPage] = useState('home');
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [organization, setOrganization] = useState(null);
   const [profile, setProfile] = useState(null);
+  const [defaultOrganization, setDefaultOrganization] = useState(null);
   const [year, setYear] = useState(String(new Date().getFullYear()));
   const [summary, setSummary] = useState(null);
   const [records, setRecords] = useState(null);
@@ -46,26 +75,34 @@ function PayrollApp() {
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState('');
 
-  async function storeCredential(next) {
-    if (next) {
-      const saved = await Keychain.setGenericPassword('payroll', JSON.stringify(next), { service });
-      if (!saved) throw new Error('The phone could not save the PIN securely.');
-    } else {
-      await Keychain.resetGenericPassword({ service });
-    }
-    credential.current = next;
+  async function storeCredential(next, expectedEpoch) {
+    const writing = credentialWrites.current.then(async () => {
+      if (expectedEpoch != null && expectedEpoch !== sessionEpoch.current) return;
+      if (next) {
+        const saved = await Keychain.setGenericPassword('payroll', JSON.stringify(next), { service });
+        if (!saved) throw new Error('The phone could not save the PIN securely.');
+      } else await Keychain.resetGenericPassword({ service });
+      credential.current = next;
+    });
+    credentialWrites.current = writing.catch(() => {});
+    return writing;
   }
 
   async function saveSession() {
-    if (credential.current && credential.current.token !== api.refreshToken) {
-      await storeCredential({ ...credential.current, token: api.refreshToken });
+    if (credential.current && api.refreshToken && (credential.current.token !== api.refreshToken || JSON.stringify(credential.current.pushRegistration) !== JSON.stringify(pushRegistration.current))) {
+      await storeCredential({ ...credential.current, token: api.refreshToken, pushRegistration: pushRegistration.current }, renderEpoch);
     }
   }
 
   function clearScreen(nextMode) {
+    sessionEpoch.current++;
+    push.suspend();
     api.restore();
+    setNotification(null); setNotificationRecord(null); setUnread(0);
     setProfile(null);
+    setDefaultOrganization(null);
     setPage('home');
+    setDrawerOpen(false);
     setOrganization(null);
     setRecords(null);
     setSummary(null);
@@ -91,8 +128,17 @@ function PayrollApp() {
 
   function signOut() {
     return submit(async () => {
+      sessionEpoch.current++;
+      const previous = pushRegistration.current || credential.current?.pushRegistration;
+      // A locked app still has its securely stored refresh token for this bounded cleanup.
+      const cleanupApi = createApi(payrollApiUrl);
+      cleanupApi.restore(credential.current?.token || api.refreshToken);
+      const extra = previous ? { ...previous, cleanupRequest: cleanupApi.captureRequest(previous.organizationId) } : null;
+      const cleanup = await push.logout(extra);
+      setPendingLink(null);
       await storeCredential(null);
       clearScreen('password');
+      if (!cleanup.remoteRevoked || !cleanup.tokenDeleted) setError('Signed out locally. Push cleanup could not fully reach the server/provider; reconnect and sign in to retry notification setup.');
     });
   }
 
@@ -110,6 +156,7 @@ function PayrollApp() {
           if (isPin(stored?.pin) && typeof stored.token === 'string' &&
               Number.isInteger(stored.failures) && stored.failures >= 0 && stored.failures < 5) {
             credential.current = stored;
+            pushRegistration.current = stored.pushRegistration || null;
             setMode('unlock');
           } else {
             await storeCredential(null);
@@ -140,7 +187,7 @@ function PayrollApp() {
       await api.signIn(username.trim(), password);
       setPassword('');
       const account = await api.request('accounts/me/');
-      setProfile(account);
+      await applyProfile(account);
       setMode('setup');
     });
   }
@@ -148,7 +195,7 @@ function PayrollApp() {
   function setUpPin() {
     return submit(async () => {
       if (!isPin(pin) || pin !== confirmation) throw new Error('Enter the same four digits in both fields.');
-      await storeCredential({ pin, token: api.refreshToken, failures: 0 });
+      await storeCredential({ pin, token: api.refreshToken, failures: 0, pushRegistration: pushRegistration.current });
       setPin('');
       setConfirmation('');
       setMode('dashboard');
@@ -170,7 +217,7 @@ function PayrollApp() {
       try {
         const account = await api.request('accounts/me/');
         await saveSession();
-        setProfile(account);
+        await applyProfile(account);
         setMode('dashboard');
       } catch (failure) {
         if (failure.status === 401) {
@@ -185,9 +232,51 @@ function PayrollApp() {
   }
 
   async function request(path, options) {
+    if (renderEpoch !== sessionEpoch.current) throw new Error('Session changed.');
     const result = await api.request(path, { organization, ...options });
+    if (renderEpoch !== sessionEpoch.current) throw new Error('Session changed.');
     await saveSession();
     return result;
+  }
+
+  async function refreshDefaultOrganization() {
+    try {
+      // Omitting the tenant header lets the API resolve the primary or first membership.
+      const company = await api.request('accounts/organization/');
+      setDefaultOrganization(company);
+    } catch (failure) {
+      if (failure.status === 401) throw failure;
+      if (failure.status === 404) setDefaultOrganization(null);
+      else setError(failure.message);
+    }
+    await saveSession();
+  }
+
+  async function applyProfile(account, selectedOrganization = organization) {
+    const priority = ['ADMIN', 'HR', 'ACCOUNTANT', 'FINANCE_MANAGER', 'GENERAL_MANAGER', 'DIRECTOR', 'DEPARTMENT_MANAGER', 'EMPLOYEE'];
+    const scopedRoles = rolesFor(account);
+    let organizationId = selectedOrganization;
+    try {
+      const policy = await api.request('attendance/device-policy/', { organization: selectedOrganization });
+      organizationId = policy.organization_id;
+    } catch (failure) {
+      if (![403, 404].includes(failure.status)) throw failure;
+    }
+    const resolved = { ...account, role: priority.find(role => scopedRoles.includes(role)) || 'NONE', active_organization_id: organizationId };
+    if (hasRole(resolved, 'ADMIN')) {
+      try { setDefaultOrganization(await api.request('accounts/organization/', { organization: selectedOrganization })); }
+      catch (failure) { if (failure.status !== 403) throw failure; }
+    } else setDefaultOrganization(account.organizations?.find(item => String(item.id) === String(organizationId)) || null);
+    setProfile(resolved);
+  }
+
+  function rememberOrganization(updated) {
+    setDefaultOrganization(current =>
+      organization == null || current?.id === updated.id ? updated : current);
+    setProfile(current => ({
+      ...current,
+      organizations: current.organizations?.map(item => item.id === updated.id ? updated : item),
+    }));
   }
 
   function loadPayroll() {
@@ -199,144 +288,227 @@ function PayrollApp() {
 
   function openDocument(path, filename, type = 'application/pdf') {
     return submit(async () => {
-      const response = await request(path, type === 'application/pdf' ? { pdf: true } : { mime: type });
-      await shareDocument(response, filename, type);
+      const response = await request(path, type === 'auto' ? { document: true } : type === 'application/pdf' ? { pdf: true } : { mime: type });
+      const actualType = type === 'auto' ? response.headers.get('Content-Type').split(';')[0] : type;
+      await shareDocument(response, filename, actualType);
     });
   }
 
+  const manager = hasRole(profile, 'ADMIN', 'HR');
+  const admin = hasRole(profile, 'ADMIN');
+  const availablePages = {
+    ...primaryPages,
+    profile: 'Profile',
+    acceptInvitation: 'Accept invitation',
+    notifications: `Notifications${unread ? ` (${unread})` : ''}`,
+    ...(hasRole(profile, 'ADMIN', 'HR', 'DEPARTMENT_MANAGER', 'ACCOUNTANT', 'FINANCE_MANAGER', 'GENERAL_MANAGER', 'DIRECTOR') && { approvals: 'Approval centre' }),
+    ...(admin && { organizationAdmin: 'Organization administration' }),
+    ...(manager && { employees: 'Employees', departments: 'Departments', payroll: 'Payroll runs', reports: 'Reports' }),
+    ...(admin && { sites: 'Work sites', billing: 'Billing' }),
+  };
+
+  useEffect(() => {
+    if (mode === 'dashboard' && profile && !availablePages[page]) setPage('home');
+  }, [mode, page, profile?.org_roles?.join(',')]);
+
+  function navigate(nextPage) {
+    if (busy || !availablePages[nextPage]) return;
+    Keyboard.dismiss();
+    setDrawerOpen(false);
+    setPage(nextPage);
+    setError('');
+  }
+
+  function selectOrganization(nextOrganization) {
+    return submit(async () => {
+      const previousOrganization = organization, previousProfile = profile;
+      sessionEpoch.current++;
+      push.suspend();
+      setMode('switching');
+      try {
+        await pushNative?.clearActiveScope?.();
+        setProfile(null); setNotification(null); setNotificationRecord(null); setPendingLink(null); setUnread(0);
+        setOrganization(nextOrganization); setRecords(null); setSummary(null); setDrawerOpen(false); setPage('home');
+        const account = await api.request('accounts/me/', { organization: nextOrganization });
+        await applyProfile(account, nextOrganization);
+        setMode('dashboard');
+      } catch (failure) {
+        setOrganization(previousOrganization); setProfile(previousProfile); setMode('dashboard');
+        throw failure;
+      }
+    });
+  }
+
+  async function reloadAuthority() {
+    try { await applyProfile(await request('accounts/me/')); }
+    catch (failure) { if ([401, 403].includes(failure.status)) clearScreen('unlock'); throw failure; }
+  }
+
+  async function openApproval(item) {
+    const target = approvalTarget(item);
+    if (!target) throw new Error('The server returned an unsupported approval record route. Refresh the queue.');
+    const record = await request(target.path);
+    setNotificationRecord(record); setPage(target.page); setDrawerOpen(false);
+  }
+
+  async function refreshUnread() {
+    const epoch = sessionEpoch.current;
+    try { const result = await request('notifications/unread-count/'); if (epoch === sessionEpoch.current) setUnread(result.count); }
+    catch (_) { /* Opening Notifications presents server availability errors. */ }
+  }
+  async function openNotification(id) {
+    if (!uuidPattern.test(id || '')) throw new Error('Invalid notification link.');
+    const epoch = sessionEpoch.current;
+    const item = await request(`notifications/${id}/`);
+    const target = notificationTarget(item);
+    const record = target ? await request(target.path) : null;
+    if (epoch !== sessionEpoch.current) throw new Error('Session changed.');
+    await request(`notifications/${id}/read/`, { method: 'POST' });
+    setNotification(item); setNotificationRecord(record);
+    setPage(target?.page || 'notifications'); setDrawerOpen(false);
+    await refreshUnread();
+  }
+  latest.current = { refreshUnread, openNotification };
+  useEffect(() => {
+    const receive = url => { const link = parseNotificationLink(url); if (link) setPendingLink(link); };
+    Linking.getInitialURL().then(receive).catch(() => {});
+    const listener = Linking.addEventListener('url', event => receive(event.url));
+    return () => listener.remove();
+  }, []);
+  useEffect(() => {
+    if (mode !== 'dashboard' || !profile || !foreground) { push.suspend(); return; }
+    const epoch = sessionEpoch.current;
+    refreshUnread();
+    if (!profile.active_organization_id) { setPushState({ status: 'unconfigured', message: 'Select an organization or update the server before enabling phone notifications.' }); return; }
+    push.activate({ accountId: String(profile.id), organizationId: String(profile.active_organization_id), request, cleanupRequest: api.captureRequest(profile.active_organization_id) }).then(() => { if (epoch === sessionEpoch.current) saveSession().catch(failure => setError(failure.message)); });
+    return () => push.suspend();
+  }, [mode, profile?.id, profile?.active_organization_id, renderEpoch, foreground]);
+  useEffect(() => {
+    if (!pendingLink || mode !== 'dashboard' || !profile || busy) return;
+    const link = pendingLink; setPendingLink(null);
+    submit(() => latest.current.openNotification(link.notification_id));
+  }, [pendingLink, mode, profile?.id, busy]);
+  useEffect(() => () => push.dispose(), [push]);
+
+  const feedback = <>
+    {busy && <ActivityIndicator accessibilityLabel="Loading" color={colors.green} />}
+    {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
+  </>;
+  const signedIn = mode === 'dashboard' && profile;
+  const pinMode = mode === 'setup' || mode === 'unlock';
+  const organizationKey = `${profile?.active_organization_id ?? organization ?? 'default'}:${sessionEpoch.current}`;
+  const organizationName = organization == null
+    ? defaultOrganization?.name ?? profile?.organization_name
+    : profile?.organizations?.find(company => company.id === organization)?.name;
+
   return (
-    <View style={styles.safeArea}>
-    <ScrollView contentContainerStyle={styles.screen} keyboardShouldPersistTaps="handled">
-      <Text style={styles.brand}>Agrieldo Payroll</Text>
-      {mode === 'dashboard' && profile ? (
-        <>
-          <Text style={styles.heading}>Welcome, {profile.first_name || profile.username}</Text>
-          {['ADMIN', 'HR'].includes(profile.role) && profile.organizations?.length > 0 && (
-            <View style={styles.group}>
+    <KeyboardAvoidingView style={styles.safeArea} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      {signedIn ? (
+        <PayrollNavigation activePage={page} {...{ availablePages, drawerOpen, busy }}
+          notificationCount={unread}
+          organizationName={organizationName || 'Default organization'}
+          onNavigate={navigate} onOpenDrawer={() => { Keyboard.dismiss(); setDrawerOpen(true); }}
+          onCloseDrawer={() => setDrawerOpen(false)} onSignOut={() => { setDrawerOpen(false); return signOut(); }}
+          onLockApp={() => { clearScreen('unlock'); setError(''); }}
+          organizationPicker={profile.organizations?.length > 0 && (
+            <View style={localStyles.organizationPicker}>
               <Text style={styles.label}>Organization</Text>
-              <Button title="Default organization" disabled={busy || organization === null}
-                onPress={() => { setOrganization(null); setRecords(null); setSummary(null); }} />
+              <PayrollButton title="Default organization" variant="secondary" disabled={busy || organization === null}
+                onPress={() => selectOrganization(null)} />
               {profile.organizations.map(company => (
-                <Button key={company.id} title={company.name} disabled={busy || organization === company.id}
-                  onPress={() => { setOrganization(company.id); setRecords(null); setSummary(null); }} />
+                <PayrollButton key={company.id} title={company.name} variant="secondary"
+                  disabled={busy || organization === company.id} onPress={() => selectOrganization(company.id)} />
               ))}
             </View>
-          )}
-          <View style={styles.navigation}>
-            {Object.entries({
-              home: 'Dashboard', leave: 'Leave', expenses: 'Expenses', profile: 'Profile',
-              ...(['ADMIN', 'HR'].includes(profile.role) ? {
-                employees: 'Employees', departments: 'Departments', payroll: 'Payroll runs', reports: 'Reports',
-              } : {}),
-              ...(profile.role === 'ADMIN' ? { hr: 'HR accounts', sites: 'Work sites and access', billing: 'Billing' } : {}),
-            }).map(([key, label]) => <Button key={key} title={label} disabled={busy || page === key}
-              onPress={() => { setPage(key); setError(''); }} />)}
-          </View>
-          {page === 'home' && <>
-          <View style={styles.group}>
-            <Text style={styles.label}>Payroll overview</Text>
-            <Button title="Load overview" disabled={busy} onPress={() => submit(async () =>
-              setSummary((await request('dashboard/summary/')).metrics))} />
-            {summary && Object.entries(summary).map(([key, value]) => (
-              <Text key={key}>{key.replace(/([A-Z])/g, ' $1').replace(/^./, letter => letter.toUpperCase())}  {value}</Text>
-            ))}
-          </View>
-          <Attendance key={organization ?? 'default'} {...{ request, submit, busy, styles }} />
-          <View style={styles.group}>
-            <Text style={styles.label}>Pay history</Text>
-            <Button title="Load pay history" onPress={loadPayroll} disabled={busy} />
-            {records?.length === 0 && <Text>No processed payslips are available.</Text>}
-            {records?.map((record) => (
-              <View key={record.id} style={styles.record}>
-                <Text style={styles.label}>{record.payroll_run_name}</Text>
-                <Text>{record.payroll_start_date}</Text>
-                <Text>Net pay  {record.net_pay}</Text>
-                <Button title="Download payslip (PDF)" disabled={busy} onPress={() =>
-                  openDocument(`payroll-records/${record.id}/payslip/`, `payslip-${record.id}`)} />
-              </View>
-            ))}
-          </View>
-          <View style={styles.group}>
-            <Text style={styles.label}>P9 tax certificate</Text>
-            <TextInput accessibilityLabel="Tax year" style={styles.input} value={year}
-              onChangeText={setYear} keyboardType="number-pad" maxLength={4} />
-            <Button title="Download P9 (PDF)" disabled={busy || !/^[0-9]{4}$/.test(year)}
-              onPress={() => openDocument(`payroll-records/p9/pdf/?year=${year}`, `p9-${year}-${profile.id}-${organization ?? "default"}`)} />
-          </View>
-          </>}
-          {page === 'leave' && <Leave key={organization ?? 'default'} {...{ request, submit, busy, styles, profile }} />}
-          {page === 'expenses' && <Expenses key={organization ?? 'default'}
-            {...{ request, submit, busy, styles, profile, openDocument }} />}
-          {page === 'sites' && profile.role === 'ADMIN' && <WorkSites key={organization ?? 'default'}
-            {...{ request, submit, busy, styles, openDocument }} />}
-          {page === 'profile' && <Profile key={organization ?? 'default'} {...{ request, submit, busy, styles, profile, setProfile }} />}
-          {['employees', 'departments', 'payroll', 'hr'].includes(page) && (
-            <Records key={page + (organization ?? 'default')} resource={page} {...{ request, submit, busy, styles }} />
-          )}
-          {page === 'billing' && <Billing key={organization ?? 'default'} {...{ request, submit, busy, styles }} />}
-          {page === 'reports' && <Reports key={organization ?? 'default'} {...{ request, submit, busy, styles, openDocument }} />}
-          <Button title="Lock app" disabled={busy} onPress={() => {
-            clearScreen('unlock');
-            setError('');
-          }} />
-          <Button title="Sign out" onPress={signOut} disabled={busy} />
-        </>
-      ) : mode === 'setup' || mode === 'unlock' ? (
-        <>
-          <Text style={styles.heading}>{mode === 'setup' ? 'Set your PIN' : 'Unlock payroll'}</Text>
-          <Text style={styles.label}>Four-digit PIN</Text>
-          <TextInput accessibilityLabel="Four-digit PIN" secureTextEntry keyboardType="number-pad"
-            maxLength={4} editable={!busy} onChangeText={setPin} value={pin} style={styles.input} />
-          {mode === 'setup' && (
-            <>
-              <Text style={styles.label}>Confirm PIN</Text>
-              <TextInput accessibilityLabel="Confirm PIN" secureTextEntry keyboardType="number-pad"
-                maxLength={4} editable={!busy} onChangeText={setConfirmation} value={confirmation} style={styles.input} />
-            </>
-          )}
-          <Button title={mode === 'setup' ? 'Save PIN' : 'Unlock'}
-            disabled={busy || !isPin(pin) || (mode === 'setup' && !isPin(confirmation))}
-            onPress={mode === 'setup' ? setUpPin : unlock} />
-          <Button title="Use account password" disabled={busy} onPress={signOut} />
-        </>
-      ) : mode === 'register' || mode === 'recovery' ? (
-        <AccountAccess key={mode} {...{ mode, api, submit, busy, styles }}
-          onBack={() => { setMode('password'); setError(''); }}
-          onRegistered={account => { setUsername(account); setPassword(''); setMode('password'); }} />
+          )}>
+          {(busy || !!error) && <View style={localStyles.feedback}>{feedback}</View>}
+          <ScrollView style={localStyles.page} key={page} contentContainerStyle={styles.screen} keyboardShouldPersistTaps="handled">
+            {page === 'home' && <HomeDashboard {...{ profile, summary, records, organizationName, busy, year, availablePages }}
+              onYearChange={setYear} onNavigate={navigate}
+              onLoadOverview={() => submit(async () => setSummary((await request('dashboard/summary/')).metrics))}
+              onLoadPayroll={loadPayroll}
+              onPayslip={id => openDocument(`payroll-records/${id}/payslip/`, `payslip-${id}`)}
+              onP9={() => openDocument(`payroll-records/p9/pdf/?year=${year}`, `p9-${year}-${profile.id}-${organizationKey}`)} />}
+            {page === 'attendance' && <Attendance key={organizationKey} {...{ request, submit, busy, styles, profile, notificationRecord }} sessionKey={organizationKey} getSession={() => sessionEpoch.current} />}
+            {page === 'leave' && <Leave key={organizationKey} {...{ request, submit, busy, styles, profile, notificationRecord }} />}
+            {page === 'expenses' && <Expenses key={organizationKey} {...{ request, submit, busy, styles, profile, openDocument, notificationRecord }} />}
+            {page === 'organizationAdmin' && admin && <OrganizationAdmin key={organizationKey} {...{ request, submit, busy, styles, profile }} onAuthorityChanged={reloadAuthority} />}
+            {page === 'acceptInvitation' && <AcceptInvitation {...{ request, submit, busy, styles }} onAccepted={reloadAuthority} />}
+            {page === 'approvals' && <ApprovalCentre key={organizationKey} {...{ request, submit, busy, styles }} onOpen={openApproval} />}
+            {page === 'notifications' && <NotificationCentre key={organizationKey} {...{ request, submit, busy, styles, pushState }} selected={notification} onEnablePush={() => push.enable()} onOpen={openNotification} onChanged={refreshUnread} />}
+            {page === 'sites' && admin && <WorkSites key={organizationKey} {...{ request, submit, busy, styles, openDocument }} />}
+            {page === 'profile' && <Profile key={organizationKey} {...{ request, submit, busy, styles, profile }}
+              defaultOrganizationName={defaultOrganization?.name ?? profile.organization_name}
+              onProfileSaved={applyProfile} onOrganizationSaved={rememberOrganization} />}
+            {availablePages[page] && ['employees', 'departments', 'payroll', 'hr'].includes(page) && (
+              <Records key={`${organizationKey}:${page}`} resource={page} {...{ request, submit, busy, styles, profile }}
+                onNavigate={navigate} />
+            )}
+            {page === 'billing' && admin && <Billing key={organizationKey} {...{ request, submit, busy, styles }} />}
+            {page === 'reports' && manager && <Reports key={organizationKey} {...{ request, submit, busy, styles, openDocument }} />}
+          </ScrollView>
+        </PayrollNavigation>
       ) : (
-        <>
-          <Text style={styles.heading}>Sign in</Text>
-          <Text style={styles.label}>Username or phone number</Text>
-          <TextInput accessibilityLabel="Username or phone number" autoCapitalize="none"
-            autoComplete="username" onChangeText={setUsername} value={username} style={styles.input} />
-          <Text style={styles.label}>Password</Text>
-          <TextInput accessibilityLabel="Password" secureTextEntry autoComplete="current-password"
-            onChangeText={setPassword} value={password} style={styles.input} />
-          <Button title="Sign in" onPress={signIn} disabled={busy || !username.trim() || !password} />
-          <Button title="Forgot password" disabled={busy} onPress={() => { setError(''); setMode('recovery'); }} />
-          <Button title="Set up an organization" disabled={busy} onPress={() => { setError(''); setMode('register'); }} />
-        </>
+        <ScrollView contentContainerStyle={[styles.screen, localStyles.accessScreen]} keyboardShouldPersistTaps="handled">
+          <View style={localStyles.brandPanel}>
+            <BrandLogo size={56} />
+            <Text style={localStyles.brand}>Agrieldo Payroll</Text>
+          </View>
+          {mode === 'switching' ? <View style={styles.group}><ActivityIndicator accessibilityLabel="Switching organization" color={colors.green} /><Text style={styles.body}>Switching organization…</Text></View> : pinMode ? (
+            <View style={styles.group}>
+              <Text style={styles.heading}>{mode === 'setup' ? 'Set your PIN' : 'Unlock payroll'}</Text>
+              <Text style={styles.label}>Four-digit PIN</Text>
+              <PayrollTextInput accessibilityLabel="Four-digit PIN" secureTextEntry keyboardType="number-pad"
+                maxLength={4} editable={!busy} onChangeText={setPin} value={pin} />
+              {mode === 'setup' && <>
+                <Text style={styles.label}>Confirm PIN</Text>
+                <PayrollTextInput accessibilityLabel="Confirm PIN" secureTextEntry keyboardType="number-pad"
+                  maxLength={4} editable={!busy} onChangeText={setConfirmation} value={confirmation} />
+              </>}
+              <PayrollButton title={mode === 'setup' ? 'Save PIN' : 'Unlock'}
+                disabled={busy || !isPin(pin) || (mode === 'setup' && !isPin(confirmation))}
+                onPress={mode === 'setup' ? setUpPin : unlock} />
+              <PayrollButton title="Use account password" variant="secondary" disabled={busy} onPress={signOut} />
+            </View>
+          ) : mode === 'register' || mode === 'recovery' ? (
+            <AccountAccess key={mode} {...{ mode, api, submit, busy, styles }}
+              onBack={() => { setMode('password'); setError(''); }}
+              onRegistered={account => { setUsername(account); setPassword(''); setMode('password'); }} />
+          ) : (
+            <View style={styles.group}>
+              <Text style={styles.heading}>Sign in</Text>
+              <Text style={styles.label}>Username or phone number</Text>
+              <PayrollTextInput accessibilityLabel="Username or phone number" autoCapitalize="none"
+                autoComplete="username" onChangeText={setUsername} value={username} />
+              <Text style={styles.label}>Password</Text>
+              <PayrollTextInput accessibilityLabel="Password" secureTextEntry autoComplete="current-password"
+                onChangeText={setPassword} value={password} />
+              <PayrollButton title="Sign in" onPress={signIn} disabled={busy || !username.trim() || !password} />
+              <PayrollButton title="Forgot password" variant="secondary" disabled={busy}
+                onPress={() => { setError(''); setMode('recovery'); }} />
+              <PayrollButton title="Set up an organization" variant="secondary" disabled={busy}
+                onPress={() => { setError(''); setMode('register'); }} />
+            </View>
+          )}
+          {feedback}
+        </ScrollView>
       )}
-      {busy && <ActivityIndicator accessibilityLabel="Loading" />}
-      {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
-    </ScrollView>
-    {!foreground && <View style={styles.privacyCover}>
-      <Text style={styles.brand}>Agrieldo Payroll</Text>
-    </View>}
-    </View>
+      {!foreground && <View style={styles.privacyCover}>
+        <Text style={styles.brand}>Agrieldo Payroll</Text>
+      </View>}
+    </KeyboardAvoidingView>
   );
 }
 
-const styles = StyleSheet.create({
-  privacyCover: { ...StyleSheet.absoluteFillObject, alignItems: 'center', justifyContent: 'center', backgroundColor: '#f6f9fc' },
-  safeArea: { flex: 1, backgroundColor: '#f6f9fc' },
-  screen: { flexGrow: 1, paddingHorizontal: 24, paddingTop: 24, paddingBottom: 32, gap: 14, backgroundColor: '#f6f9fc' },
-  brand: { fontSize: 16, fontWeight: '700', color: '#255779' },
-  heading: { fontSize: 30, fontWeight: '700', color: '#172b3a' },
-  label: { fontSize: 16, fontWeight: '600', color: '#172b3a' },
-  input: { minHeight: 48, backgroundColor: '#fff', borderWidth: 1, borderColor: '#8498a9', borderRadius: 8, paddingHorizontal: 12, color: '#172b3a' },
-  navigation: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  group: { padding: 16, gap: 12, backgroundColor: '#fff', borderRadius: 12 },
-  record: { gap: 4, borderTopWidth: 1, borderColor: '#dae3eb', paddingTop: 12 },
-  error: { color: '#a32525' },
+const localStyles = StyleSheet.create({
+  page: { flex: 1 },
+  feedback: { paddingHorizontal: spacing.xl, paddingVertical: spacing.sm, backgroundColor: colors.offWhite },
+  organizationPicker: { gap: spacing.sm, paddingVertical: spacing.md },
+  accessScreen: { justifyContent: 'center' },
+  brandPanel: {
+    flexDirection: 'row', alignItems: 'center', gap: spacing.md,
+    paddingHorizontal: spacing.xl, paddingVertical: spacing.xxl, backgroundColor: colors.navyDeep,
+    borderRadius: radii.lg, borderLeftColor: colors.orange, borderLeftWidth: spacing.xs,
+  },
+  brand: { color: colors.white, fontSize: 25, fontWeight: '700', flexShrink: 1 },
 });

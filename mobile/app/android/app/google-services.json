@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "751749585842",
+    "project_id": "agrieldo-payroll",
+    "storage_bucket": "agrieldo-payroll.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:751749585842:android:aac7193f8d5ec686a222ab",
+        "android_client_info": {
+          "package_name": "com.agrieldo.payroll"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCMxVZEK8mehHz-iMIJFmGZ6lnNRVlw9MI"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

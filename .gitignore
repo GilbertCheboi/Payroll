@@ -1,0 +1,35 @@
+# Local credentials and runtime configuration
+.env
+.env.*
+**/.env
+**/.env.*
+!.env.example
+!**/.env.example
+*.pem
+*.key
+*.p12
+*.jks
+*.keystore
+!**/debug.keystore
+*service-account*.json
+*firebase-messaging*.json
+
+# Dependencies and generated build/runtime data
+node_modules/
+dist/
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.playwright-cli/
+*.log
+*.sqlite3
+*.sqlite3.*
+*.pbf
+*.apk
+*.aab
+*.tar
+*.tar.gz
+firebase-debug.log
+backend/media/
+backend/staticfiles/

@@ -1,7 +1,7 @@
 import React from "react";
 import DashboardHome from "../components/DashboardHome";
 import EmployeeDashboard from "./EmployeeDashboard";
-import Leaves from "./Leaves";
+
 
 export default function Dashboard({ userRole, onNavigate }) {
   if (userRole === "EMPLOYEE") {
@@ -11,11 +11,7 @@ export default function Dashboard({ userRole, onNavigate }) {
   return (
     <div className="space-y-6 p-8">
       <DashboardHome userRole={userRole} />
-      <Leaves
-        userRole={userRole}
-        dashboardPreview
-        onNavigate={onNavigate}
-      />
+      <button type="button" onClick={() => onNavigate("leaves")} className="rounded bg-orange-500 px-4 py-2 text-slate-950 font-semibold">Open leave requests</button>
     </div>
   );
 }

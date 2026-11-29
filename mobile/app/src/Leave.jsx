@@ -1,64 +1,81 @@
-import React, { useState } from 'react';
-import { Button, Text, TextInput, View } from 'react-native';
+import React, { useEffect, useState } from 'react';
+import { Text, View } from 'react-native';
+import PayrollButton from './ui/PayrollButton';
+import PayrollTextInput from './ui/PayrollTextInput';
+import PayrollDateInput from './ui/PayrollDateInput';
+import PayrollSelect from './ui/PayrollSelect';
+import OverviewStats from './ui/OverviewStats';
+import { fetchAllPages } from './pagination.mjs';
+import { hasRole } from './workforce.mjs';
+import { prepareLeave, leaveDecision } from './leaveWorkflow.mjs';
+import { explicitAllocation } from './financeWorkflow.mjs';
 
-const initial = { leave_type: 'ANNUAL', start_date: '', end_date: '', reason: '' };
-const labels = { ANNUAL: 'Annual', SICK: 'Sick', PERSONAL: 'Personal', MATERNITY: 'Maternity',
-  PATERNITY: 'Paternity', UNPAID: 'Unpaid', OTHER: 'Other' };
-
-export default function Leave({ request, submit, busy, styles, profile }) {
-  const [form, setForm] = useState(initial);
-  const [entries, setEntries] = useState(null);
-  const [notes, setNotes] = useState({});
-  const reviewer = ['ADMIN', 'HR'].includes(profile.role);
-
-  async function load() {
-    const result = await request('leaves/');
-    setEntries(Array.isArray(result) ? result : result.results);
+const initial = { leave_type: 'ANNUAL', start_date: '', end_date: '', reason: '', relief_employee: '', handover_notes: '', notice_category: 'planned', notice_exception_reason: '' };
+const labels = { ANNUAL: 'Annual', SICK: 'Sick', PERSONAL: 'Personal', MATERNITY: 'Maternity', PATERNITY: 'Paternity', UNPAID: 'Unpaid', OTHER: 'Other' };
+export default function Leave({ request, submit, busy, styles, profile, notificationRecord }) {
+  const [form, setForm] = useState(initial), [rows, setRows] = useState(null), [page, setPage] = useState(1), [view, setView] = useState('');
+  const [summary, setSummary] = useState(null), [policy, setPolicy] = useState({}), [candidates, setCandidates] = useState([]), [search, setSearch] = useState('');
+  const [selected, setSelected] = useState(notificationRecord?.leave_type ? notificationRecord : null), [notes, setNotes] = useState(''), [delegation, setDelegation] = useState(''), [renominee, setRenominee] = useState('');
+  const [calendarStart, setCalendarStart] = useState(''), [calendarEnd, setCalendarEnd] = useState(''), [calendar, setCalendar] = useState(null);
+  const [year, setYear] = useState(String(new Date().getFullYear())), [balances, setBalances] = useState(null), [employeeChoices, setEmployeeChoices] = useState([]), [balanceEmployee, setBalanceEmployee] = useState('');
+  const [allocationType, setAllocationType] = useState('ANNUAL'), [allocationDays, setAllocationDays] = useState(''), [allocationReason, setAllocationReason] = useState('');
+  const [error, setError] = useState(''), [notice, setNotice] = useState('');
+  const allocator = hasRole(profile, 'ADMIN', 'HR'), manager = hasRole(profile, 'ADMIN', 'HR', 'DEPARTMENT_MANAGER');
+  const update = (key, value) => setForm(current => ({ ...current, [key]: value }));
+  async function load(next = 1, requestedView = view) { const query = new URLSearchParams({ page: String(next) }); if (requestedView) query.set('view', requestedView); const [result, stats] = await Promise.all([request(`leaves/?${query}`), request('leaves/dashboard/')]); setRows(result); setSummary(stats); setPage(next); }
+  async function loadBalances() { const query = new URLSearchParams({ year }); if (balanceEmployee) query.set('employee_profile', balanceEmployee); setBalances(await request(`leaves/balances/?${query}`)); }
+  useEffect(() => {
+    load().catch(failure => setError(failure.message));
+    request('leaves/policy/').then(setPolicy).catch(failure => { if (failure.status !== 404) setError(failure.message); });
+    if (manager) fetchAllPages(request, 'leaves/employee-choices/').then(setEmployeeChoices).catch(failure => setError(failure.message));
+    if (profile.payroll_profile) loadBalances().catch(failure => setError(failure.message));
+  }, []);
+  useEffect(() => { if (notificationRecord?.leave_type) { setSelected(notificationRecord); setNotes(''); setDelegation(''); } }, [notificationRecord]);
+  async function eligible(row) {
+    const values = row || form;
+    if (!values.start_date || !values.end_date) throw new Error('Select both leave dates before searching for relief.');
+    const params = new URLSearchParams({ start_date: values.start_date, end_date: values.end_date, search });
+    const list = await fetchAllPages(request, `leaves/eligible-relievers/?${params}`); setCandidates(list); return list;
   }
-
-  return (
-    <View style={styles.group}>
-      <Text style={styles.label}>{reviewer ? 'Leave requests' : 'My leave'}</Text>
-      <Button title="Load leave requests" disabled={busy} onPress={() => submit(load)} />
-      {profile.role === 'EMPLOYEE' && <>
-        <Text>Leave type</Text>
-        {Object.entries(labels).map(([value, name]) => (
-          <Button key={value} title={name} disabled={busy || form.leave_type === value}
-            onPress={() => setForm({ ...form, leave_type: value })} />
-        ))}
-        {Object.entries({ start_date: 'Start date (YYYY-MM-DD)', end_date: 'End date (YYYY-MM-DD)', reason: 'Reason' })
-          .map(([key, label]) => (
-            <TextInput key={key} accessibilityLabel={label} placeholder={label} style={styles.input}
-              value={form[key]} editable={!busy} onChangeText={value => setForm({ ...form, [key]: value })} />
-          ))}
-        <Button title="Request leave" disabled={busy || !form.start_date || !form.end_date || !form.reason.trim()}
-          onPress={() => submit(async () => {
-            await request('leaves/', { body: form });
-            setForm(initial);
-            await load();
-          })} />
+  async function open(id) { setSelected(await request(`leaves/${id}/`)); setNotes(''); setDelegation(''); setCandidates([]); setRenominee(''); }
+  async function decide(action) {
+    const decisionRow = ['approve_notice_exception','reject_notice_exception'].includes(action) ? { ...selected, available_actions: [...(selected.available_actions || []), ...(selected.available_actions?.includes('decide_notice_exception') ? [action] : [])] } : selected;
+    const change = leaveDecision(decisionRow, action, notes, delegation); await request(change.path, { body: change.body }); await open(selected.id); await load(page);
+  }
+  function card(row) { return <View key={row.id} style={styles.card}><Text style={styles.label}>{row.employee_name}</Text><Text style={styles.status}>{row.status} · {row.workflow_kind === 'legacy' ? 'Legacy review' : row.current_stage_role || 'Review completed'}</Text><Text style={styles.body}>{labels[row.leave_type]} · {row.start_date} → {row.end_date}</Text><Text style={styles.detail}>{row.days_requested} calendar days{row.currently_on_leave ? ' · Currently on leave' : ''}</Text>{row.handover && <Text style={styles.detail}>Relief · {row.handover.nominee_name} · {row.handover.status}</Text>}<PayrollButton title="Open leave request" variant="secondary" disabled={busy} onPress={() => submit(() => open(row.id))} /></View>; }
+  return <>
+    <Text accessibilityRole="header" style={styles.heading}>Leave and handover</Text>{!!error && <Text style={styles.error}>{error}</Text>}{!!notice && <Text style={styles.notice}>{notice}</Text>}
+    {summary && <OverviewStats items={[['Pending','pending'],['On leave','currently_on_leave'],['Upcoming','upcoming'],['Awaiting handover','awaiting_handover'],['My relief assignments','relief_assignments']].map(([label,key])=>({label,value:summary[key]}))} />}
+    <View style={styles.group}><PayrollSelect label="Leave view" styles={styles} choices={[{id:'current',name:'Currently on leave'},{id:'upcoming',name:'Upcoming leave'},{id:'awaiting_handover',name:'Awaiting handover'},{id:'relief',name:'My relief assignments'}]} value={view} onChange={value=>{setView(value);submit(()=>load(1,value));}} disabled={busy} /><PayrollButton variant="secondary" title="Refresh leave" disabled={busy} onPress={()=>submit(()=>load(page))} /></View>
+    {selected && <View style={styles.group}>
+      <Text style={styles.sectionTitle}>{selected.employee_name} · leave details</Text><Text style={styles.status}>{selected.status} · {selected.current_stage_role || 'No current review stage'}</Text><Text style={styles.body}>{labels[selected.leave_type]} · {selected.start_date} → {selected.end_date}</Text><Text style={styles.body}>{selected.reason}</Text>
+      <Text style={styles.detail}>Notice · {selected.notice_category || 'Legacy'} · {selected.notice_exception_status || '—'}</Text>{!!selected.notice_exception_reason && <Text style={styles.body}>{selected.notice_exception_reason}</Text>}
+      <Text style={styles.label}>Handover · {selected.handover?.nominee_name || 'No current nominee'} · {selected.handover?.status || '—'}</Text>{!!selected.handover?.notes && <Text style={styles.body}>{selected.handover.notes}</Text>}{!!selected.handover?.response_reason && <Text style={styles.detail}>{selected.handover.response_reason}</Text>}{!!selected.handover_waiver_reason && <Text style={styles.detail}>Waiver · {selected.handover_waiver_reason}</Text>}
+      {(selected.available_actions?.length || 0) > 0 && <><PayrollTextInput accessibilityLabel="Leave decision reason" placeholder="Decision, handover response or exception reason" value={notes} onChangeText={setNotes} maxLength={2000} multiline editable={!busy} />{selected.available_actions.some(value=>['approve','reject'].includes(value)) && <PayrollTextInput accessibilityLabel="Leave delegation ID" placeholder="Delegation ID, if acting under delegation" keyboardType="number-pad" value={delegation} onChangeText={setDelegation} editable={!busy} />}
+        {['approve','reject','accept_handover','decline_handover','waive_handover','cancel'].filter(action=>selected.available_actions.includes(action)).map(action=><PayrollButton key={action} title={{approve:'Approve current leave stage',reject:'Reject leave',accept_handover:'Accept handover',decline_handover:'Decline handover',waive_handover:'Record independent HR handover waiver',cancel:'Cancel my leave request'}[action]} variant={['reject','decline_handover','cancel'].includes(action)?'danger':'primary'} disabled={busy || (!['approve','accept_handover'].includes(action)&&!notes.trim())} onPress={()=>submit(()=>decide(action))} />)}
+        {selected.available_actions.includes('decide_notice_exception') && ['approve_notice_exception','reject_notice_exception'].map(action=><PayrollButton key={action} title={action.startsWith('approve')?'Approve notice exception':'Reject notice exception'} disabled={busy||!notes.trim()} onPress={()=>submit(()=>decide(action))} />)}
+        {selected.available_actions.includes('renominate') && <><PayrollTextInput accessibilityLabel="Search replacement relief" placeholder="Search replacement relief" value={search} onChangeText={setSearch} editable={!busy} /><PayrollButton title="Find eligible replacement relief" disabled={busy} onPress={()=>submit(()=>eligible(selected))} /><PayrollSelect label="Replacement relief" choices={candidates.map(row=>({id:row.id,name:row.employee_name}))} styles={styles} value={renominee} onChange={setRenominee} disabled={busy} /><PayrollButton title="Nominate replacement relief" disabled={busy||!renominee} onPress={()=>submit(async()=>{await request(`leaves/${selected.id}/renominate/`,{body:{relief_employee:Number(renominee),handover_notes:notes}});await open(selected.id);await load(page);})} /></>}
       </>}
-      {entries?.length === 0 && <Text>No leave requests.</Text>}
-      {entries?.map(entry => (
-        <View key={entry.id} style={styles.record}>
-          <Text style={styles.label}>{labels[entry.leave_type]} · {entry.status}</Text>
-          {reviewer && <Text>{entry.employee_name}</Text>}
-          <Text>{entry.start_date} to {entry.end_date}</Text>
-          <Text>{entry.reason}</Text>
-          {!!entry.review_note && <Text>Review note  {entry.review_note}</Text>}
-          {reviewer && entry.status === 'PENDING' && <>
-            <TextInput accessibilityLabel="Review note" placeholder="Review note" style={styles.input}
-              editable={!busy} value={notes[entry.id] || ''} onChangeText={text => setNotes({ ...notes, [entry.id]: text })} />
-            {['approve', 'reject'].map(action => (
-              <Button key={action} title={action === 'approve' ? 'Approve leave' : 'Reject leave'} disabled={busy}
-                onPress={() => submit(async () => {
-                  await request(`leaves/${entry.id}/${action}/`, { body: { review_note: notes[entry.id] || '' } });
-                  await load();
-                })} />
-            ))}
-          </>}
-        </View>
-      ))}
-    </View>
-  );
+      <Text style={styles.label}>Approval history</Text>{selected.approvals?.map((entry,index)=><View key={index} style={styles.record}><Text style={styles.body}>{entry.role} · {entry.decision} · {entry.reason}</Text><Text style={styles.detail}>Reviewer {entry.actor} · {new Date(entry.created_at).toLocaleString()}</Text></View>)}
+      <Text style={styles.label}>Timeline</Text>{selected.timeline?.map((entry,index)=><View key={entry.id||index} style={styles.record}><Text style={styles.body}>{entry.action.replaceAll('_',' ')} · {entry.reason}</Text><Text style={styles.detail}>{new Date(entry.created_at).toLocaleString()}</Text></View>)}
+      <PayrollButton variant="secondary" title="Close leave details" onPress={()=>setSelected(null)} />
+    </View>}
+    {rows?.results?.map(card)}{!rows?.results?.length && <Text style={styles.empty}>No visible leave requests match this view.</Text>}
+    <View style={styles.choices}><PayrollButton variant="secondary" title="Previous leave page" disabled={busy||!rows?.previous} onPress={()=>submit(()=>load(page-1))} /><PayrollButton variant="secondary" title="Next leave page" disabled={busy||!rows?.next} onPress={()=>submit(()=>load(page+1))} /></View>
+    {profile.payroll_profile ? <View style={styles.group}>
+      <Text style={styles.sectionTitle}>Request leave</Text><Text style={styles.detail}>{Number.isInteger(policy.planned_leave_notice_days)?`Planned notice: ${policy.planned_leave_notice_days} calendar days · ${policy.time_zone}`:'The server validates the organization’s current notice policy.'}</Text>
+      <PayrollSelect label="Leave type" styles={styles} choices={Object.entries(labels).map(([id,name])=>({id,name}))} value={form.leave_type} onChange={value=>setForm(current=>({...current,leave_type:value,notice_category:value==='SICK'?'sick':['MATERNITY','PATERNITY'].includes(value)?'protected':'planned'}))} disabled={busy} />
+      <Text style={styles.label}>Start date</Text><PayrollDateInput label="Leave start date" value={form.start_date} onChangeText={value=>{update('start_date',value);update('relief_employee','');setCandidates([]);}} editable={!busy} /><Text style={styles.label}>End date</Text><PayrollDateInput label="Leave end date" value={form.end_date} minimumDate={form.start_date} onChangeText={value=>{update('end_date',value);update('relief_employee','');setCandidates([]);}} editable={!busy} />
+      <PayrollSelect label="Notice category" styles={styles} choices={['planned','sick','urgent','protected'].map(id=>({id,name:id[0].toUpperCase()+id.slice(1)}))} value={form.notice_category} onChange={value=>update('notice_category',value)} disabled={busy} />
+      {form.notice_category!=='planned' && <PayrollTextInput accessibilityLabel="Notice exception justification" placeholder="Why urgent, sick or protected notice exception is needed" value={form.notice_exception_reason} onChangeText={value=>update('notice_exception_reason',value)} maxLength={2000} multiline editable={!busy} />}
+      <PayrollTextInput accessibilityLabel="Leave reason" placeholder="Reason for leave" value={form.reason} onChangeText={value=>update('reason',value)} maxLength={2000} multiline editable={!busy} />
+      <PayrollTextInput accessibilityLabel="Search eligible relief" placeholder="Search relief in my department" value={search} onChangeText={setSearch} editable={!busy} /><PayrollButton title="Find eligible relief" disabled={busy||!form.start_date||!form.end_date} onPress={()=>submit(()=>eligible())} /><PayrollSelect label="Relief nominee" styles={styles} choices={candidates.map(row=>({id:row.id,name:`${row.employee_name} · ${row.department_name}`}))} value={form.relief_employee} onChange={value=>update('relief_employee',value)} disabled={busy} emptyLabel="Choose eligible relief" />
+      <PayrollTextInput accessibilityLabel="Leave handover notes" placeholder="Pending tasks, duties and handover instructions" value={form.handover_notes} onChangeText={value=>update('handover_notes',value)} maxLength={4000} multiline editable={!busy} />
+      <PayrollButton title="Submit leave request" disabled={busy} onPress={()=>submit(async()=>{const body=prepareLeave(form,policy);const result=await request('leaves/',{body});setForm(initial);setSelected(result);setNotice('Leave submitted for handover and independent review.');await load(1);})} />
+    </View> : <Text style={styles.empty}>This membership can review authorized requests without a payroll profile. Personal leave submission requires a payroll profile.</Text>}
+    <View style={styles.group}><Text style={styles.sectionTitle}>Approved leave calendar</Text><PayrollDateInput label="Leave calendar start" value={calendarStart} onChangeText={setCalendarStart} editable={!busy} /><PayrollDateInput label="Leave calendar end" value={calendarEnd} minimumDate={calendarStart} onChangeText={setCalendarEnd} editable={!busy} /><PayrollButton title="Load approved leave calendar" disabled={busy||!calendarStart||!calendarEnd} onPress={()=>submit(async()=>setCalendar(await fetchAllPages(request,`leaves/calendar/?start_date=${calendarStart}&end_date=${calendarEnd}`)))} />{calendar?.map(card)}{calendar?.length===0&&<Text style={styles.empty}>No approved leave overlaps this date range.</Text>}{summary?.overlaps?.map((overlap,index)=><Text key={index} style={styles.detail}>Visible overlap · requests {overlap.leave_ids.join(', ')} · {overlap.start_date} → {overlap.end_date}</Text>)}</View>
+    {(profile.payroll_profile||manager) && <View style={styles.group}><Text style={styles.sectionTitle}>Leave balances and allocations</Text><PayrollTextInput accessibilityLabel="Leave balance year" value={year} onChangeText={setYear} keyboardType="number-pad" maxLength={4} editable={!busy} />{manager&&<PayrollSelect label="Balance employee" choices={employeeChoices.map(row=>({id:row.id,name:row.employee_name||row.name}))} value={balanceEmployee} onChange={setBalanceEmployee} styles={styles} disabled={busy} emptyLabel="My own profile" />}<PayrollButton title="Load actual leave balances" disabled={busy||!/^\d{4}$/.test(year)} onPress={()=>submit(loadBalances)} />{balances?.results?.map(row=><View key={row.leave_type} style={styles.record}><Text style={styles.label}>{row.label||labels[row.leave_type]}</Text><Text style={styles.detail}>Used · {row.used} days · {row.configuration==='unconfigured'?'Allocation not configured':`Allocated · ${row.allocated} · Remaining · ${row.remaining}`}</Text></View>)}
+      {allocator&&<><PayrollSelect label="Allocation leave type" styles={styles} choices={Object.entries(labels).map(([id,name])=>({id,name}))} value={allocationType} onChange={setAllocationType} disabled={busy} /><PayrollTextInput accessibilityLabel="Allocated leave days" placeholder="Explicit allocated days (0–366)" value={allocationDays} onChangeText={setAllocationDays} keyboardType="number-pad" editable={!busy} /><PayrollTextInput accessibilityLabel="Leave allocation reason" placeholder="Allocation change reason" value={allocationReason} onChangeText={setAllocationReason} editable={!busy} /><PayrollButton title="Save explicit leave allocation" disabled={busy||!allocationReason.trim()||!/^\d+$/.test(allocationDays)} onPress={()=>submit(async()=>{const employee=Number(balanceEmployee||balances?.results?.[0]?.employee_profile||employeeChoices.find(item=>String(item.user)===String(profile.id))?.id);if(!employee)throw new Error('Choose an employee profile or load your own balance first.');const existing=await fetchAllPages(request,'leave-entitlements/');const row=existing.find(item=>item.employee_profile===employee&&item.leave_type===allocationType&&String(item.year)===year);await request(row?`leave-entitlements/${row.id}/`:'leave-entitlements/',{method:row?'PATCH':'POST',body:row?{days:Number(allocationDays),reason:allocationReason.trim()}:explicitAllocation({employee:String(employee),leave_type:allocationType,year,days:allocationDays,reason:allocationReason})});setAllocationReason('');await loadBalances();})} /></>}
+    </View>}
+  </>;
 }

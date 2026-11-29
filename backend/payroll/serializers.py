@@ -1,4 +1,5 @@
 import re
+from zoneinfo import ZoneInfo
 
 from rest_framework import serializers
 from rest_framework.validators import UniqueValidator
@@ -12,6 +13,7 @@ from .models import (
 )
 from django.contrib.auth import get_user_model
 from django.db import transaction
+from django.utils import timezone
 
 from users.phone_numbers import KenyanPhoneNumberField
 
@@ -33,10 +35,7 @@ class KenyanKraPinField(serializers.CharField):
 
 
 class LeaveRequestSerializer(serializers.ModelSerializer):
-    employee_name = serializers.CharField(
-        source='employee_profile.user.get_full_name',
-        read_only=True,
-    )
+    employee_name = serializers.SerializerMethodField()
     employee_id = serializers.CharField(
         source='employee_profile.employee_id',
         read_only=True,
@@ -51,6 +50,18 @@ class LeaveRequestSerializer(serializers.ModelSerializer):
         allow_null=True,
     )
     days_requested = serializers.IntegerField(read_only=True)
+    currently_on_leave = serializers.SerializerMethodField()
+
+    def get_employee_name(self, instance):
+        user = instance.employee_profile.user
+        return user.get_full_name().strip() or user.username
+
+    def get_currently_on_leave(self, instance):
+        if instance.status != LeaveRequest.Status.APPROVED:
+            return False
+        from .leave_service import today_for
+        today = today_for(instance.organization)
+        return instance.start_date <= today <= instance.end_date
 
     class Meta:
         model = LeaveRequest
@@ -63,6 +74,7 @@ class LeaveRequestSerializer(serializers.ModelSerializer):
             'start_date',
             'end_date',
             'days_requested',
+            'currently_on_leave',
             'reason',
             'status',
             'review_note',
@@ -140,6 +152,27 @@ class EmployeeProfileSerializer(serializers.ModelSerializer):
 
 
 class EmployeeOnboardingSerializer(serializers.ModelSerializer):
+    role = serializers.ChoiceField(choices=('EMPLOYEE', 'HR', 'ACCOUNTANT'), required=False)
+
+    def validate(self, attrs):
+        actor = self.context['request'].user
+        target_role = attrs.get('role', getattr(self.instance, 'role', 'EMPLOYEE'))
+        from .organization_access import has_role, roles_for
+        from .tenancy import organization_for
+        org = organization_for(self.context['request'])
+        if not has_role(actor, org, 'ADMIN'):
+            if ('role' in attrs and target_role != getattr(self.instance, 'role', 'EMPLOYEE')) or (
+                self.instance and not roles_for(self.instance, org).issubset({'EMPLOYEE', 'HR'}) and set(attrs) - {'payroll_profile'}
+            ):
+                from rest_framework.exceptions import PermissionDenied
+                raise PermissionDenied('Only administrators can assign roles or change privileged account details.')
+        if self.instance and not hasattr(self.instance, 'payroll_profile') and 'payroll_profile' in attrs:
+            missing = [field for field in ('employee_id', 'kra_pin', 'department', 'joining_date', 'base_salary')
+                       if not attrs['payroll_profile'].get(field)]
+            if missing:
+                raise serializers.ValidationError({'payroll_profile': {field: 'This field is required.' for field in missing}})
+        return attrs
+
     phone_number = KenyanPhoneNumberField()
     payroll_profile = EmployeeProfileSerializer()
     organization_name = serializers.CharField(source='organization.name', read_only=True)
@@ -158,6 +191,7 @@ class EmployeeOnboardingSerializer(serializers.ModelSerializer):
             'last_name',
             'email',
             'phone_number',
+            'role',
             'payroll_profile',
             'organization_name',
             'organization_kra_pin',
@@ -175,9 +209,6 @@ class EmployeeOnboardingSerializer(serializers.ModelSerializer):
             elif self.context.get('request') and hasattr(self.context['request'].user, 'organization'):
                 user.organization = self.context['request'].user.organization
 
-            # If your user model uses custom Choice roles, map them here safely
-            if hasattr(User, 'Role'):
-                user.role = getattr(User.Role, 'EMPLOYEE', 'EMPLOYEE')
 
             if password:
                 user.set_password(password)
@@ -187,6 +218,7 @@ class EmployeeOnboardingSerializer(serializers.ModelSerializer):
 
         return user
 
+    @transaction.atomic
     def update(self, instance, validated_data):
         payroll_data = validated_data.pop('payroll_profile', None)
         password = validated_data.pop('password', None)
@@ -200,6 +232,8 @@ class EmployeeOnboardingSerializer(serializers.ModelSerializer):
             payroll_profile = getattr(instance, 'payroll_profile', None)
             if payroll_profile:
                 EmployeeProfileSerializer().update(payroll_profile, payroll_data)
+            else:
+                EmployeeProfile.objects.create(user=instance, **payroll_data)
 
         return instance
 
@@ -289,16 +323,32 @@ class PayrollRunSerializer(serializers.ModelSerializer):
             'start_date',
             'end_date',
             'status',
+            'released_at',
+            'released_by',
             'created_by_name',
             'record_count',
             'records',
             'created_at',
             'updated_at',
         ]
-        read_only_fields = ['status', 'created_by_name', 'record_count', 'records', 'created_at', 'updated_at']
+        read_only_fields = ['released_at', 'released_by', 'status', 'created_by_name', 'record_count', 'records', 'created_at', 'updated_at']
 
 
 class DepartmentSerializer(serializers.ModelSerializer):
+    def validate(self, attrs):
+        from .tenancy import organization_for
+        organization = organization_for(self.context['request'])
+        code = attrs.get('code', getattr(self.instance, 'code', ''))
+        duplicates = Department.objects.filter(organization=organization, code=code)
+        if self.instance:
+            duplicates = duplicates.exclude(pk=self.instance.pk)
+        if duplicates.exists():
+            raise serializers.ValidationError({'code': 'A department with this code already exists in this organization.'})
+        manager = attrs.get('manager')
+        if manager and manager.organization_id != organization.id:
+            raise serializers.ValidationError({'manager': 'Choose a manager from this organization.'})
+        return attrs
+
     class Meta:
         model = Department
         fields = ['id', 'name', 'code', 'manager']

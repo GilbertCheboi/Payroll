@@ -1,7 +1,9 @@
+import { loadCollection } from "./collections";
 import React, { useState, useEffect, useRef } from "react";
 import API from "./api";
 
 export default function Employees() {
+  const isAdmin = localStorage.getItem("user_role") === "ADMIN";
   const [employees, setEmployees] = useState([]);
   const [departments, setDepartments] = useState([]);
   const [msg, setMsg] = useState("");
@@ -12,6 +14,7 @@ export default function Employees() {
 
   // Form Inputs State
   const [form, setForm] = useState({
+    role: "EMPLOYEE",
     username: "",
     password: "",
     first_name: "",
@@ -41,8 +44,8 @@ export default function Employees() {
     try {
       setLoading(true);
       const [empRes, deptRes] = await Promise.all([
-        API.get(`employees/${showDeactivated ? "?status=deactivated" : ""}`),
-        API.get("departments/"),
+        loadCollection(`employees/${showDeactivated ? "?status=deactivated" : ""}`),
+        loadCollection("departments/"),
       ]);
 
       const employeesData = Array.isArray(empRes.data)
@@ -93,7 +96,8 @@ export default function Employees() {
   const handleResetForm = () => {
     setEditingEmployee(null);
     setForm({
-      username: "",
+      role: "EMPLOYEE",
+    username: "",
       password: "",
       first_name: "",
       last_name: "",
@@ -122,6 +126,7 @@ export default function Employees() {
   const handleSelectEmployee = (employee) => {
     setEditingEmployee(employee);
     setForm({
+      role: employee.role || "EMPLOYEE",
       username: employee.username || "",
       password: "",
       first_name: employee.first_name || "",
@@ -176,11 +181,12 @@ export default function Employees() {
         bank_account: form.bank_account,
       };
 
-      if (!editingEmployee) {
+      if (!editingEmployee?.payroll_profile) {
         payrollProfile.employee_id = form.employee_id;
       }
 
       const payload = {
+        ...(isAdmin ? { role: form.role } : {}),
         username: form.username,
         ...(form.password ? { password: form.password } : {}),
         first_name: form.first_name,
@@ -195,6 +201,9 @@ export default function Employees() {
         payload,
       );
 
+      if (editingEmployee && !isAdmin && editingEmployee.role !== 'EMPLOYEE') {
+        Object.keys(payload).filter(key => key !== 'payroll_profile').forEach(key => delete payload[key]);
+      }
       if (editingEmployee) {
         await API.patch(`employees/${editingEmployee.id}/`, payload);
         setMsg("Employee profile updated successfully.");
@@ -204,7 +213,7 @@ export default function Employees() {
       }
 
       handleResetForm();
-      const empRes = await API.get("employees/");
+      const empRes = await loadCollection("employees/");
 
       const refreshedEmployees = Array.isArray(empRes.data)
         ? empRes.data
@@ -323,6 +332,14 @@ export default function Employees() {
                 className="w-full bg-slate-950 border border-slate-800 p-2 text-sm rounded outline-none focus:border-blue-500"
               />
             </div>
+            {isAdmin && <div>
+              <label className="block text-xs text-slate-400 uppercase font-bold mb-1">System role</label>
+              <select name="role" value={form.role} onChange={handleChange}
+                className="w-full bg-slate-950 border border-slate-800 p-2 text-sm rounded">
+                <option value="EMPLOYEE">Employee</option><option value="HR">HR</option><option value="ACCOUNTANT">Accountant</option>
+              </select>
+              <p className="mt-2 text-xs text-slate-400">HR and Accountants remain employees with additional system duties.</p>
+            </div>}
             <div className="grid grid-cols-2 gap-2">
               <div>
                 <label className="block text-xs text-slate-400 uppercase font-bold mb-1">
@@ -395,7 +412,7 @@ export default function Employees() {
                   type="text"
                   name="employee_id"
                   required
-                  disabled={!!editingEmployee}
+                  disabled={!!editingEmployee?.payroll_profile}
                   value={form.employee_id}
                   onChange={handleChange}
                   className="w-full bg-slate-950 border border-slate-800 p-2 text-sm rounded disabled:opacity-50"

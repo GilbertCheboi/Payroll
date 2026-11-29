@@ -1,4 +1,6 @@
+import BrandLogo from "./BrandLogo";
 import React from "react";
+import { navigationForRoles } from "../workforce.mjs";
 
 export default function Sidebar({
   onNavigate,
@@ -6,6 +8,7 @@ export default function Sidebar({
   onLogout,
   orgName,
   userRole,
+  orgRoles,
   organizations,
   onOrganizationChange,
   organizationId,
@@ -13,34 +16,7 @@ export default function Sidebar({
   onClose,
   billingLocked = false,
 }) {
-  // 1. We determine the role. If userRole hasn't loaded yet, we can default to employee
-  // or return null/loading spinner.
-  const isEmployee = userRole === "EMPLOYEE";
-
-  // 2. Fallback to an empty array if both fail (though they shouldn't, defensive is better!)
-  const items = billingLocked
-    ? [{ key: "billing", label: "Billing" }]
-    : isEmployee
-      ? [
-          { key: "dashboard", label: "Dashboard" },
-          { key: "leaves", label: "Leave requests" },
-          { key: "profile", label: "My Profile" },
-          { key: "payslip", label: "My Payslip" },
-          { key: "P9", label: "P9 certificate" },
-          { key: "settings", label: "Settings" },
-        ]
-      : [
-          { key: "dashboard", label: "Dashboard" },
-          { key: "profile", label: "My Profile" },
-          { key: "employees", label: "Employees" },
-          { key: "departments", label: "Departments" },
-          { key: "leaves", label: "Leave requests" },
-          { key: "hr", label: "HR Management" },
-          { key: "payroll", label: "Payroll" },
-          { key: "reports", label: "Reports" },
-          ...(userRole === "ADMIN" ? [{ key: "billing", label: "Billing" }] : []),
-          { key: "settings", label: "Settings" },
-        ];
+  const items = billingLocked ? [{ key: "billing", label: "Billing" }] : navigationForRoles(orgRoles || []);
 
   return (
     <aside
@@ -63,18 +39,12 @@ export default function Sidebar({
             X
           </button>
         )}
-        <div
-          className="h-10 w-10 rounded flex items-center justify-center font-bold text-slate-900"
-          style={{ backgroundColor: "var(--accent)" }}
-        >
-          P
-        </div>
+        <BrandLogo size={48} />
         <div className="mt-4">
           <p className="text-xs text-slate-500 uppercase tracking-[0.24em] mb-1">
             Organization
           </p>
-          {organizations?.length > 1 &&
-          (userRole === "ADMIN" || userRole === "HR") ? (
+          {organizations?.length > 1 ? (
             <select
               value={organizationId || ""}
               onChange={(event) => onOrganizationChange?.(event.target.value)}
@@ -90,7 +60,7 @@ export default function Sidebar({
             </select>
           ) : (
             <h2 className="text-lg font-bold text-white leading-tight">
-              {orgName || "PayrollMatrix"}
+              {orgName || "Agrieldo Payroll"}
             </h2>
           )}
         </div>

@@ -1,0 +1,58 @@
+# docker compose -f docker-compose.yml -f docker-compose.maps.yml ...
+services:
+  map_service:
+    build: ./mapping
+    environment:
+      MAP_DATABASE: /data/kenya.sqlite3
+      OSMIUM_POOL_THREADS: "1"
+    volumes:
+      - ./mapping/data:/data:ro
+    networks:
+      - maps_private
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m
+    mem_limit: 2g
+    cpus: 2
+    pids_limit: 64
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health',timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+  backend:
+    environment:
+      ATTENDANCE_GEOCODING_PROVIDER: private_osm
+      ATTENDANCE_GEOCODING_URL: http://map_service:8080
+      ATTENDANCE_GEOCODING_USER_AGENT: AgrieldoPayroll/1.0 (+https://payroll.agrieldo.com)
+    networks: [default, maps_private]
+  operations_worker:
+    environment:
+      ATTENDANCE_GEOCODING_PROVIDER: private_osm
+      ATTENDANCE_GEOCODING_URL: http://map_service:8080
+      ATTENDANCE_GEOCODING_USER_AGENT: AgrieldoPayroll/1.0 (+https://payroll.agrieldo.com)
+    networks: [default, maps_private]
+  nginx:
+    networks: [default, maps_private]
+  map_import:
+    profiles: [maps-import]
+    build: ./mapping
+    user: "${MAP_IMPORT_UID:-1000}:${MAP_IMPORT_GID:-1000}"
+    environment:
+      OSMIUM_POOL_THREADS: "1"
+    command: [python, import_osm.py, /data/kenya.osm.pbf, /data/kenya.sqlite3, --source-date, "2026-11-26"]
+    volumes:
+      - ./mapping/data:/data
+    network_mode: none
+    mem_limit: 2g
+    cpus: 2
+    pids_limit: 64
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: "no"
+networks:
+  maps_private:
+    internal: true

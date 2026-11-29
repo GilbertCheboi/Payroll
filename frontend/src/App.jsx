@@ -14,11 +14,23 @@ import Payslip from "./pages/Payslip";
 import P9Certificate from "./pages/P9Certificate.jsx";
 import Reports from "./pages/Reports.jsx";
 import Billing from "./pages/Billing.jsx";
-import Leaves from "./pages/Leaves.jsx";
+import WorkforceLeave from "./pages/WorkforceLeave.jsx";
+import {leaveTarget} from "./leave.mjs";
 import PasswordReset from "./pages/PasswordReset.jsx";
+import OrganizationAdmin from "./pages/OrganizationAdmin.jsx";
+import Attendance from "./pages/Attendance.jsx";
+import {attendanceTarget} from "./attendance.mjs";
+import Notifications from "./pages/Notifications.jsx";
+import Expenses from "./pages/Expenses.jsx";
+import ApprovalCentre from "./pages/ApprovalCentre.jsx";
+import {financeTarget} from "./finance.mjs";
+import AcceptInvitation from "./pages/AcceptInvitation.jsx";
+import { registerBrowserPush, revokeLocalPush } from "./push";
+import { rolesForProfile } from "./workforce.mjs";
 
 export default function App() {
   const resetHash = window.location.hash;
+  const notificationId = new URLSearchParams(resetHash.startsWith("#notification=") ? resetHash.slice(1) : "").get("notification");
   const resetParams = new URLSearchParams(
     resetHash.startsWith("#reset?")
       ? resetHash.slice("#reset?".length)
@@ -34,7 +46,7 @@ export default function App() {
     hasResetLink
       ? "reset-password"
       : localStorage.getItem("access_token")
-        ? "dashboard"
+        ? (notificationId ? "notifications" : "dashboard")
         : "landing",
   );
   const [userRole, setUserRole] = useState(
@@ -50,9 +62,37 @@ export default function App() {
   const [themeColor, setThemeColor] = useState(
     () => localStorage.getItem("organization_theme_color") || "#10b981",
   );
+  const [passwordResetSession, setPasswordResetSession] = useState(false);
+  const [attendanceSelection, setAttendanceSelection] = useState(null);
+  const [leaveSelection, setLeaveSelection] = useState(null);
+  const [expenseSelection,setExpenseSelection]=useState(null);
+  const [payslipSelection,setPayslipSelection]=useState(null);
+  const [hasProfile, setHasProfile] = useState(false);
+  const [orgRoles, setOrgRoles] = useState(null);
+  const [profileError, setProfileError] = useState("");
+  const [unread, setUnread] = useState(0);
+  const refreshUnread = useCallback(async () => {
+    try { const response = await API.get("notifications/unread-count/"); setUnread(response.data.count); }
+    catch { setUnread(null); }
+  }, []);
+  useEffect(() => {
+    if (!isAuth || passwordResetSession) return;
+    let cancelled = false;
+    setOrgRoles(null); setProfileError("");
+    API.get("accounts/me/").then(response => {
+      if (!cancelled) {setBillingChecked(false); setOrgRoles(rolesForProfile(response.data)); setHasProfile(Boolean(response.data.payroll_profile)); refreshUnread();}
+    }).catch(() => { if (!cancelled) setProfileError("Unable to verify organization access. Please reload and try again."); });
+    return () => { cancelled = true; };
+  }, [isAuth, passwordResetSession, refreshUnread]);
+
+  useEffect(() => {
+    if (!isAuth || passwordResetSession || !orgRoles || typeof Notification === "undefined" || Notification.permission !== "granted" || !localStorage.getItem("workforce_push_device_id")) return;
+    let stop; let cancelled = false;
+    API.get("notifications/config/").then(({data}) => registerBrowserPush(data, refreshUnread)).then(unsubscribe => { if(cancelled) unsubscribe(); else stop=unsubscribe; }).catch(() => {});
+    return () => {cancelled=true; stop?.();};
+  }, [isAuth, passwordResetSession, orgRoles, refreshUnread]);
   const [billingLocked, setBillingLocked] = useState(false);
   const [billingChecked, setBillingChecked] = useState(false);
-  const [passwordResetSession, setPasswordResetSession] = useState(false);
 
   useEffect(() => {
     if (hasResetLink) {
@@ -67,7 +107,7 @@ export default function App() {
       setBillingChecked(true);
       return;
     }
-    if (!isAuth || userRole !== "ADMIN") {
+    if (!isAuth || !orgRoles?.includes("ADMIN")) {
       setBillingLocked(false);
       setBillingChecked(true);
       return;
@@ -86,7 +126,7 @@ export default function App() {
     } finally {
       setBillingChecked(true);
     }
-  }, [isAuth, passwordResetSession, userRole, view]);
+  }, [isAuth, passwordResetSession, orgRoles, view]);
 
   useEffect(() => {
     document.documentElement.style.setProperty("--accent", themeColor);
@@ -113,7 +153,7 @@ export default function App() {
 
   const handleSuccess = (role, availableOrganizations = []) => {
     setIsAuth(true);
-    setView("dashboard");
+    setView(notificationId ? "notifications" : "dashboard");
     setUserRole(role || "EMPLOYEE");
     setBillingChecked(false);
     setOrganizations(availableOrganizations);
@@ -126,7 +166,9 @@ export default function App() {
     }
   };
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
+    try { await revokeLocalPush(); } catch { /* Local delivery is disabled before remote cleanup. */ }
+    setOrgRoles(null);
     localStorage.removeItem("access_token");
     localStorage.removeItem("refresh_token");
     localStorage.removeItem("organization_name");
@@ -249,18 +291,59 @@ export default function App() {
     );
   }
 
-  if (userRole === "ADMIN" && !billingChecked) {
+  if (profileError) return <div role="alert" className="p-8 text-red-300">{profileError}</div>;
+  if (!orgRoles) return <div className="p-8 text-slate-300">Checking organization access…</div>;
+  const effectiveRole = orgRoles.includes("ADMIN") ? "ADMIN" : orgRoles.includes("HR") ? "HR" : orgRoles.includes("EMPLOYEE") ? "EMPLOYEE" : (orgRoles[0] || "");
+
+  if (orgRoles.includes("ADMIN") && !billingChecked) {
     return <div className="min-h-screen bg-slate-950 p-8 text-slate-300">Checking billing status…</div>;
   }
 
+  const openApprovalTarget = async (kind,id) => {
+    if(kind==='expense' && /^\d+$/.test(String(id))){await API.get(`expenses/${id}/`);setExpenseSelection(String(id));setView('expenses');return}
+    if(kind==='leave' && /^\d+$/.test(String(id))){await API.get(`leaves/${id}/`);setLeaveSelection(String(id));setView('leaves');return}
+    const attendance=attendanceTarget('attendance_review',id);
+    if(kind==='attendance'&&attendance){await API.get(`attendance/reviews/${attendance.id}/`);setAttendanceSelection(attendance);setView('attendance');return}
+    throw new Error('This request is unavailable.');
+  };
+  const openNotificationTarget = async (notification) => {
+    const expenseId=financeTarget(notification.target_type,notification.target_id);
+    if(expenseId)return openApprovalTarget('expense',expenseId);
+    if(notification.target_type==='payroll_record'&&/^\d+$/.test(String(notification.target_id))){await API.get(`payroll-records/${notification.target_id}/`);setPayslipSelection(String(notification.target_id));setView('payslip');return}
+    if(notification.target_type==='leave_entitlement'){setView('leaves');return}
+
+    const leaveId = leaveTarget(notification.target_type, notification.target_id);
+    if (leaveId) { await API.get(`leaves/${encodeURIComponent(leaveId)}/`); setLeaveSelection(leaveId); setView("leaves"); return; }
+    const target = attendanceTarget(notification.target_type, notification.target_id);
+    if (!target) throw new Error("This record type is not connected yet.");
+    const path = target.type === "shift" ? `attendance/shifts/${encodeURIComponent(target.id)}/` : `attendance/reviews/${encodeURIComponent(target.id)}/`;
+    await API.get(path);
+    setAttendanceSelection(target);
+    setView("attendance");
+  };
+
   const renderView = () => {
+    const allowed = {"organization-admin": orgRoles.includes("ADMIN"), billing: orgRoles.includes("ADMIN"), payroll: orgRoles.some(r => ["ADMIN","HR"].includes(r)), reports: orgRoles.some(r => ["ADMIN","HR"].includes(r)), employees: orgRoles.some(r => ["ADMIN","HR"].includes(r)), departments: orgRoles.some(r => ["ADMIN","HR"].includes(r)), hr: orgRoles.some(r => ["ADMIN","HR"].includes(r)), payslip: hasProfile, P9: hasProfile, leaves: orgRoles.length > 0};
+    if (Object.hasOwn(allowed, view) && !allowed[view]) return <div className="text-slate-300">This page is not available for your organization role.</div>;
     if (billingLocked && view !== "billing") {
       return <Billing />;
     }
 
     switch (view) {
       case "dashboard":
-        return <Dashboard userRole={userRole} onNavigate={setView} />;
+        return orgRoles.some(r => ["ADMIN","HR","EMPLOYEE"].includes(r)) ? <Dashboard userRole={effectiveRole} onNavigate={setView} /> : <Notifications notificationId={notificationId} onCountChanged={refreshUnread} onOpenTarget={openNotificationTarget} />;
+      case "expenses":
+        return <Expenses target={expenseSelection} onTargetHandled={()=>setExpenseSelection(null)}/>;
+      case "approvals":
+        return <ApprovalCentre onOpen={openApprovalTarget}/>;
+      case "attendance":
+        return <Attendance roles={orgRoles} target={attendanceSelection} onTargetHandled={() => setAttendanceSelection(null)} />;
+      case "notifications":
+        return <Notifications notificationId={notificationId} onCountChanged={refreshUnread} onOpenTarget={openNotificationTarget} />;
+      case "accept-invitation":
+        return <AcceptInvitation />;
+      case "organization-admin":
+        return <OrganizationAdmin />;
       case "profile":
         return (
           <Profile
@@ -272,7 +355,7 @@ export default function App() {
       case "settings":
         return <Profile settingsMode onOrganizationChanged={handleThemeChanged} />;
       case "payslip":
-        return <Payslip />;
+        return <Payslip target={payslipSelection} onTargetHandled={()=>setPayslipSelection(null)}/>;
       case "payroll":
         return <Payroll />;
       case "employees":
@@ -280,17 +363,17 @@ export default function App() {
       case "departments":
         return <Departments />;
       case "hr":
-        return <HRManagement />;
+        return <Employees />;
       case "P9":
         return <P9Certificate />;
       case "reports":
         return <Reports />;
       case "billing":
-        return userRole === "ADMIN" ? <Billing /> : <Dashboard userRole={userRole} />;
+        return orgRoles.includes("ADMIN") ? <Billing /> : <Dashboard userRole={userRole} />;
       case "leaves":
-        return <Leaves userRole={userRole} />;
+        return <WorkforceLeave roles={orgRoles} hasProfile={hasProfile} target={leaveSelection} onTargetHandled={() => setLeaveSelection(null)} />;
       default:
-        return <Dashboard userRole={userRole} />;
+        return <Notifications notificationId={notificationId} onCountChanged={refreshUnread} onOpenTarget={openNotificationTarget} />;
     }
   };
 
@@ -343,7 +426,9 @@ export default function App() {
       active={view}
       onLogout={handleLogout}
       orgName={organizationName}
-      userRole={userRole}
+      userRole={effectiveRole}
+      orgRoles={orgRoles}
+      unread={unread}
       organizations={organizations}
       organizationId={organizationId}
       onOrganizationChange={handleOrganizationChange}

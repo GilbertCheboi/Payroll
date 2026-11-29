@@ -97,6 +97,7 @@ class UserAccountSerializer(serializers.ModelSerializer):
     phone_number = KenyanPhoneNumberField(required=False, allow_null=True)
     organization_name = serializers.CharField(source='organization.name', read_only=True)
     organizations = serializers.SerializerMethodField()
+    org_roles = serializers.SerializerMethodField()
     payroll_profile = EmployeeProfileSerializer(required=False)
 
     def validate_password(self, value):
@@ -106,11 +107,18 @@ class UserAccountSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError(error.messages) from error
         return value
 
+    def get_org_roles(self, user):
+        from payroll.organization_access import roles_for
+        from payroll.tenancy import active_organization
+        request = self.context.get('request')
+        return sorted(roles_for(user, active_organization(request))) if request else []
+
     def get_organizations(self, user):
         organizations = Organization.objects.filter(
-            Q(members=user) | Q(created_by=user)
+            Q(members=user) | Q(created_by=user) | Q(users=user) | Q(role_memberships__user=user, role_memberships__active=True)
         ).distinct().order_by('id')
-        return OrganizationSerializer(organizations, many=True).data
+        from payroll.organization_access import roles_for
+        return OrganizationSerializer([org for org in organizations if roles_for(user, org)], many=True).data
 
     class Meta:
         model = User
@@ -125,6 +133,7 @@ class UserAccountSerializer(serializers.ModelSerializer):
             'role',
             'organization_name',
             'organizations',
+            'org_roles',
             'payroll_profile',
         ]
         extra_kwargs = {

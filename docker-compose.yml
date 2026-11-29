@@ -59,6 +59,18 @@ services:
       retries: 3
       start_period: 30s
 
+  operations_worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    command: ["python", "manage.py", "process_operations_jobs", "--loop"]
+    env_file:
+      - .env
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+
   billing_scheduler:
     build:
       context: ./backend

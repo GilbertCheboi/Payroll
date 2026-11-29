@@ -35,104 +35,13 @@ from .serializers import (
     PayrollRunSerializer,
 )
 from .tenancy import active_organization
+from .organization_access import has_role, roles_for
 
 User = get_user_model()
 
 
-class LeaveRequestViewSet(viewsets.ModelViewSet):
-    serializer_class = LeaveRequestSerializer
-    permission_classes = [BillingAccessPermission]
-    http_method_names = ['get', 'post', 'head', 'options']
-
-    def get_queryset(self):
-        organization = active_organization(self.request)
-        if not organization:
-            return LeaveRequest.objects.none()
-
-        queryset = LeaveRequest.objects.filter(
-            organization=organization,
-        ).select_related(
-            'employee_profile__user',
-            'employee_profile__department',
-            'reviewed_by',
-        )
-        status_filter = self.request.query_params.get('status')
-        if status_filter:
-            queryset = queryset.filter(status=status_filter)
-        if self.request.user.role not in ('ADMIN', 'HR'):
-            queryset = queryset.filter(employee_profile__user=self.request.user)
-        return queryset
-
-    def get_serializer_context(self):
-        context = super().get_serializer_context()
-        if self.request.user.role == 'EMPLOYEE' and self.request.method == 'POST':
-            context['employee_profile'] = EmployeeProfile.objects.filter(
-                user=self.request.user,
-                department__organization=active_organization(self.request),
-            ).first()
-        return context
-
-    def create(self, request, *args, **kwargs):
-        if request.user.role != 'EMPLOYEE':
-            raise PermissionDenied('Only employees can submit leave requests.')
-        if not active_organization(request):
-            raise ValidationError(
-                {'organization': 'Your account is not associated with an organization.'}
-            )
-        if not self.get_serializer_context().get('employee_profile'):
-            raise ValidationError({'employee': 'An employee profile is required to submit a leave request.'})
-        return super().create(request, *args, **kwargs)
-
-    def perform_create(self, serializer):
-        serializer.save(
-            organization=active_organization(self.request),
-            employee_profile=self.get_serializer_context()['employee_profile'],
-        )
-
-    def _review_request(self, request, status_value):
-        if request.user.role not in ('ADMIN', 'HR'):
-            raise PermissionDenied('Only admins and HR users can review leave requests.')
-
-        if not isinstance(request.data, Mapping):
-            raise ValidationError({'detail': 'Expected a JSON object.'})
-        review_note = request.data.get('review_note', '')
-        if not isinstance(review_note, str) or len(review_note) > 2000:
-            raise ValidationError({'review_note': 'Review note must be 2000 characters or fewer.'})
-
-        with transaction.atomic():
-            leave_request = (
-                self.get_queryset()
-                .select_for_update(of=('self',))
-                .filter(pk=self.kwargs['pk'])
-                .first()
-            )
-            if leave_request is None:
-                raise NotFound()
-            if leave_request.status != LeaveRequest.Status.PENDING:
-                raise ValidationError({'status': 'Only pending requests can be reviewed.'})
-
-            leave_request.status = status_value
-            leave_request.review_note = review_note
-            leave_request.reviewed_by = request.user
-            leave_request.reviewed_at = timezone.now()
-            leave_request.save(
-                update_fields=[
-                    'status',
-                    'review_note',
-                    'reviewed_by',
-                    'reviewed_at',
-                ]
-            )
-
-        return Response(self.get_serializer(leave_request).data)
-
-    @action(detail=True, methods=['post'])
-    def approve(self, request, pk=None):
-        return self._review_request(request, LeaveRequest.Status.APPROVED)
-
-    @action(detail=True, methods=['post'])
-    def reject(self, request, pk=None):
-        return self._review_request(request, LeaveRequest.Status.REJECTED)
+# Compatibility import: both old and new routes use the staged leave service.
+from .leave_views import LeaveRequestViewSet
 
 
 class DepartmentViewSet(viewsets.ModelViewSet):
@@ -142,7 +51,7 @@ class DepartmentViewSet(viewsets.ModelViewSet):
     def check_write_access(self):
         if self.request.method not in ('POST', 'PUT', 'PATCH', 'DELETE'):
             return
-        if self.request.user.role not in ('ADMIN', 'HR'):
+        if not has_role(self.request.user, active_organization(self.request), 'ADMIN', 'HR'):
             from rest_framework.exceptions import PermissionDenied
             raise PermissionDenied('Only admins and HR users can manage departments.')
 
@@ -166,9 +75,7 @@ class EmployeeOnboardingViewSet(viewsets.ModelViewSet):
 
     def initial(self, request, *args, **kwargs):
         super().initial(request, *args, **kwargs)
-        if (request.user.role == 'ACCOUNTANT' and self.action != 'get_my_profile') or (
-            request.method in ('POST', 'PUT', 'PATCH', 'DELETE') and request.user.role not in ('ADMIN', 'HR')
-        ):
+        if not has_role(request.user, active_organization(request), 'ADMIN', 'HR') and self.action != 'get_my_profile':
             from rest_framework.exceptions import PermissionDenied
             raise PermissionDenied('Only admins and HR users can manage employees.')
 
@@ -177,13 +84,25 @@ class EmployeeOnboardingViewSet(viewsets.ModelViewSet):
         if not organization:
             return User.objects.none()
         account_status = self.request.query_params.get('status', 'active')
-        return User.objects.filter(
-            role='EMPLOYEE',
+        queryset = User.objects.filter(
+            Q(organization=organization) | Q(payroll_profile__department__organization=organization),
+            role__in=('EMPLOYEE', 'HR', 'ACCOUNTANT'),
             is_active=account_status != 'deactivated',
-            payroll_profile__department__organization=organization,
         ).order_by('-date_joined')
+        return queryset
+
+    def get_object(self):
+        account = super().get_object()
+        organization = active_organization(self.request)
+        if self.request.method not in ('GET', 'HEAD', 'OPTIONS') and not has_role(self.request.user, organization, 'ADMIN') and not roles_for(account, organization).issubset({'EMPLOYEE', 'HR'}):
+            raise PermissionDenied('Only administrators can change privileged accounts.')
+        return account
 
     def perform_destroy(self, instance):
+        if not has_role(self.request.user, active_organization(self.request), 'ADMIN') and instance.role != 'EMPLOYEE':
+            raise PermissionDenied('Only administrators can deactivate privileged staff.')
+        if instance.pk == self.request.user.pk:
+            raise PermissionDenied('You cannot deactivate your own account.')
         instance.is_active = False
         instance.save(update_fields=['is_active'])
 
@@ -216,9 +135,7 @@ class PayrollRunViewSet(viewsets.ModelViewSet):
 
     def initial(self, request, *args, **kwargs):
         super().initial(request, *args, **kwargs)
-        if request.user.role == 'ACCOUNTANT' or (
-            request.method in ('POST', 'PUT', 'PATCH', 'DELETE') and request.user.role not in ('ADMIN', 'HR')
-        ):
+        if not has_role(request.user, active_organization(request), 'ADMIN', 'HR'):
             from rest_framework.exceptions import PermissionDenied
             raise PermissionDenied('Only admins and HR users can manage payroll runs.')
 
@@ -231,27 +148,59 @@ class PayrollRunViewSet(viewsets.ModelViewSet):
     def perform_create(self, serializer):
         serializer.save(organization=active_organization(self.request), created_by=self.request.user)
 
+    def update(self,request,*args,**kwargs):
+        from django.db import transaction
+        from rest_framework.exceptions import ValidationError
+        with transaction.atomic():
+            run=self.get_queryset().select_for_update().get(pk=self.get_object().pk)
+            if run.status != PayrollRun.Status.DRAFT or run.released_at:
+                raise ValidationError('Only draft payroll runs can be edited.')
+            return super().update(request,*args,**kwargs)
+
+    def destroy(self,request,*args,**kwargs):
+        from django.db import transaction
+        from rest_framework.exceptions import ValidationError
+        with transaction.atomic():
+            run=self.get_queryset().select_for_update().get(pk=self.get_object().pk)
+            if run.status != PayrollRun.Status.DRAFT or run.released_at:
+                raise ValidationError('Only draft payroll runs can be deleted.')
+            return super().destroy(request,*args,**kwargs)
+
     @action(detail=True, methods=['post'])
     def process(self, request, pk=None):
-        payroll_run = self.get_object()
-        if payroll_run.status != PayrollRun.Status.DRAFT:
-            return Response(
-                {'detail': 'Payroll run can only be processed from the Draft state.'},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
+        from django.db import transaction
+        with transaction.atomic():
+            payroll_run = self.get_queryset().select_for_update().get(pk=self.get_object().pk)
+            if payroll_run.status == PayrollRun.Status.DRAFT:
+                employee_profiles = EmployeeProfile.objects.filter(department__organization=active_organization(request))
+                for profile in employee_profiles:
+                    record, created = PayrollRecord.objects.get_or_create(payroll_run=payroll_run,employee_profile=profile)
+                    if created: record.save()
+                payroll_run.status = PayrollRun.Status.PROCESSED
+                payroll_run.save()
+            return Response(self.get_serializer(payroll_run).data)
 
-        employee_profiles = EmployeeProfile.objects.filter(department__organization=active_organization(request))
-        for profile in employee_profiles:
-            record, created = PayrollRecord.objects.get_or_create(
-                payroll_run=payroll_run,
-                employee_profile=profile,
-            )
-            record.save()
-
-        payroll_run.status = PayrollRun.Status.PROCESSED
-        payroll_run.save()
-        serializer = self.get_serializer(payroll_run)
-        return Response(serializer.data)
+    @action(detail=True, methods=['post'])
+    def release(self,request,pk=None):
+        from django.db import transaction
+        from .notification_service import notify
+        from .organization_access import record_audit, roles_for
+        from rest_framework.exceptions import ValidationError
+        reason = str(request.data.get('reason','')).strip()
+        if not reason: raise ValidationError({'reason':'Explain the payroll release.'})
+        with transaction.atomic():
+            run=self.get_queryset().select_for_update().get(pk=self.get_object().pk)
+            if run.status not in (PayrollRun.Status.PROCESSED,PayrollRun.Status.PAID):
+                raise ValidationError('Process payroll successfully before release.')
+            if not run.released_at:
+                run.released_at=timezone.now(); run.released_by=request.user
+                run.save(update_fields=['released_at','released_by'])
+                record_audit(run.organization,request.user,'payroll.released','payroll_run',run.pk,after={'status':'released'},reason=reason)
+                for record in PayrollRecord.objects.filter(payroll_run=run).select_related('employee_profile__user'):
+                    user=record.employee_profile.user
+                    if roles_for(user,run.organization):
+                        notify(run.organization,user,f'payroll:{run.pk}:released','payroll','Payslip ready','Your payslip is ready to view.','payroll_record',record.pk)
+            return Response(self.get_serializer(run).data)
 
 
 class PayrollRecordViewSet(viewsets.ModelViewSet):
@@ -260,7 +209,7 @@ class PayrollRecordViewSet(viewsets.ModelViewSet):
 
     def initial(self, request, *args, **kwargs):
         super().initial(request, *args, **kwargs)
-        if request.user.role == 'ACCOUNTANT' and request.method not in ('GET', 'HEAD', 'OPTIONS'):
+        if request.method not in ('GET', 'HEAD', 'OPTIONS') and not has_role(request.user, active_organization(request), 'ADMIN', 'HR'):
             raise PermissionDenied('Accountants can only view their personal payroll records.')
 
     def get_queryset(self):
@@ -278,10 +227,59 @@ class PayrollRecordViewSet(viewsets.ModelViewSet):
             'employee_profile__department',
         ).order_by('-payroll_run__start_date', 'employee_profile__employee_id')
 
-        if user.role not in ('ADMIN', 'HR'):
+        if not has_role(user, organization, 'ADMIN', 'HR'):
             queryset = queryset.filter(employee_profile__user=user)
 
         return queryset
+
+    @transaction.atomic
+    def create(self,request,*args,**kwargs):
+        serializer=self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        run=serializer.validated_data['payroll_run']
+        profile=serializer.validated_data['employee_profile']
+        org=active_organization(request)
+        run=get_object_or_404(PayrollRun.objects.select_for_update(),pk=run.pk,organization=org)
+        if profile.department.organization_id != org.pk:
+            raise ValidationError({'employee_profile':'Choose an employee in this organization.'})
+        if run.status != PayrollRun.Status.DRAFT or run.released_at:
+            raise ValidationError('Records can only be added to draft payroll runs.')
+        serializer.save()
+        return Response(serializer.data,status=status.HTTP_201_CREATED)
+
+    @transaction.atomic
+    def update(self,request,*args,**kwargs):
+        item=self.get_object()
+        run=PayrollRun.objects.select_for_update().get(pk=item.payroll_run_id)
+        item=PayrollRecord.objects.select_for_update().get(pk=item.pk)
+        # Identity is fixed after creation, including draft records. This also keeps
+        # all record writers on the same parent lock used by processing/release.
+        for field in ('payroll_run','employee_profile'):
+            if field in request.data and str(request.data[field]) != str(getattr(item,field+'_id')):
+                raise ValidationError({field:'Payroll record identity cannot be changed.'})
+        final=run.status != PayrollRun.Status.DRAFT or run.released_at is not None
+        if final and (set(request.data) - {'paid','payment_date'}):
+            raise ValidationError('Processed payroll records permit payment metadata updates only.')
+        serializer=self.get_serializer(item,data=request.data,partial=kwargs.get('partial',False))
+        serializer.is_valid(raise_exception=True)
+        if final:
+            # PayrollRecord.save recalculates from current employee settings.
+            # Recording payment must never rewrite the historical payslip.
+            changes={key:value for key,value in serializer.validated_data.items() if key in ('paid','payment_date')}
+            PayrollRecord.objects.filter(pk=item.pk).update(**changes)
+            item.refresh_from_db()
+            return Response(self.get_serializer(item).data)
+        serializer.save()
+        return Response(serializer.data)
+
+    @transaction.atomic
+    def destroy(self,request,*args,**kwargs):
+        item=self.get_object()
+        run=PayrollRun.objects.select_for_update().get(pk=item.payroll_run_id)
+        if run.status != PayrollRun.Status.DRAFT or run.released_at:
+            raise ValidationError('Only draft payroll records can be deleted.')
+        PayrollRecord.objects.select_for_update().get(pk=item.pk).delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
     def _personal_records(self):
         return self.get_queryset().filter(
@@ -332,7 +330,7 @@ class OrganizationViewSet(viewsets.ModelViewSet):
 
     def initial(self, request, *args, **kwargs):
         super().initial(request, *args, **kwargs)
-        if request.user.role == 'ACCOUNTANT' and request.method not in ('GET', 'HEAD', 'OPTIONS'):
+        if request.method not in ('GET', 'HEAD', 'OPTIONS') and not has_role(request.user, active_organization(request), 'ADMIN'):
             raise PermissionDenied('Accountants cannot change organization settings.')
 
     def perform_create(self, serializer):
@@ -341,11 +339,10 @@ class OrganizationViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         user = self.request.user
-        if user.role in ['ADMIN', 'HR']:
-            return Organization.objects.filter(
-                Q(members=user) | Q(created_by=user)
-            ).distinct()
-        return Organization.objects.filter(pk=user.organization_id)
+        organizations = Organization.objects.filter(Q(members=user) | Q(created_by=user) | Q(users=user) | Q(role_memberships__user=user, role_memberships__active=True)).distinct()
+        if self.request.method not in ('GET', 'HEAD', 'OPTIONS'):
+            return organizations.filter(pk=active_organization(self.request).pk)
+        return organizations.filter(pk__in=[org.pk for org in organizations if roles_for(user, org)])
 
 
 class DashboardSummaryView(APIView):
@@ -359,7 +356,7 @@ class DashboardSummaryView(APIView):
 
         current_role = request.query_params.get('view_as', user.role)
 
-        if user.role in ('ADMIN', 'HR') and current_role in ('ADMIN', 'HR'):
+        if has_role(user, organization, 'ADMIN', 'HR') and current_role in ('ADMIN', 'HR'):
             total_employees = EmployeeProfile.objects.filter(
                 department__organization=organization,
             ).count()
@@ -401,6 +398,7 @@ class DashboardSummaryView(APIView):
 
         latest_record = PayrollRecord.objects.filter(
             employee_profile__user=user,
+            payroll_run__organization=organization,
             payroll_run__status__in=['PROCESSED', 'PAID'],
         ).order_by('-payroll_run__start_date').first()
 
@@ -422,7 +420,7 @@ class FinancialReportsView(APIView):
     def get(self, request):
         user = request.user
         organization = active_organization(request)
-        if user.role not in ['ADMIN', 'HR']:
+        if not has_role(user, organization, 'ADMIN', 'HR'):
             return Response({'detail': 'Unauthorized clearance level.'}, status=403)
 
         payroll_run_id = request.query_params.get('payroll_run_id')
