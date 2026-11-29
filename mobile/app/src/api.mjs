@@ -1,6 +1,9 @@
-function errorMessage(value) {
-  if (typeof value === 'string') return value;
-  return value && typeof value === 'object' ? Object.values(value).map(errorMessage).find(Boolean) : undefined;
+function errorMessage(value, field = '') {
+  if (typeof value === 'string') return field ? `${field}: ${value}` : value;
+  if (Array.isArray(value)) return value.map(item => errorMessage(item, field)).filter(Boolean).join(' ');
+  return value && typeof value === 'object'
+    ? Object.entries(value).map(([key, item]) => errorMessage(item, key === 'non_field_errors' ? field : key)).filter(Boolean).join(' ')
+    : undefined;
 }
 
 export function createApi(base, transport = fetch) {
@@ -9,27 +12,40 @@ export function createApi(base, transport = fetch) {
   let pendingRefresh;
   let generation = 0;
 
-  async function send(path, { token, organization, body, pdf, mime, form, method } = {}) {
+  async function send(path, { token, organization, body, pdf, mime, document, form, method } = {}) {
     if (!base) throw new Error('Set the payroll API URL in src/config.js.');
-    const headers = { Accept: pdf ? 'application/pdf, application/json' : 'application/json' };
+    const headers = { Accept: document ? 'application/pdf, image/jpeg, image/png, application/json' : pdf ? 'application/pdf, application/json' : 'application/json' };
     if (token) headers.Authorization = 'Bearer ' + token;
     if (organization) headers['X-Organization-ID'] = String(organization);
     if (body) headers['Content-Type'] = 'application/json';
-    const response = await transport(base.replace(/\/+$/, '') + '/' + path, {
-      method: method || (body || form ? 'POST' : 'GET'),
-      headers,
-      body: form || (body ? JSON.stringify(body) : undefined),
-    });
-    if (response.ok && (pdf || mime)) {
-      if (response.headers.get('Content-Type')?.split(';')[0] !== (mime || 'application/pdf')) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 30000);
+    let response;
+    try {
+      response = await transport(base.replace(/\/+$/, '') + '/' + path, {
+        method: method || (body || form ? 'POST' : 'GET'), headers,
+        body: form || (body ? JSON.stringify(body) : undefined), signal: controller.signal,
+      });
+    } catch (failure) {
+      if (failure.name === 'AbortError') throw new Error('The request timed out. Refresh the list before retrying a save.');
+      throw failure;
+    } finally {
+      clearTimeout(timer);
+    }
+    if (response.ok && (pdf || mime || document)) {
+      const contentType = response.headers.get('Content-Type')?.split(';')[0];
+      if (document ? !['application/pdf', 'image/jpeg', 'image/png'].includes(contentType) : contentType !== (mime || 'application/pdf')) {
         throw new Error('The payroll server did not return the requested document.');
       }
       return response;
     }
     const data = await response.json().catch(() => null);
     if (!response.ok) {
-      const error = new Error(errorMessage(data?.detail ?? data) || 'Payroll request failed. Please try again.');
+      const error = new Error(errorMessage(data?.detail ?? data) || (response.status === 404
+        ? 'This feature is unavailable on the server. The payroll server needs an update.'
+        : `Payroll request failed (HTTP ${response.status}). Please try again.`));
       error.status = response.status;
+      error.data = data;
       throw error;
     }
     return data;
@@ -54,6 +70,19 @@ export function createApi(base, transport = fetch) {
   return {
     publicRequest: send,
     get refreshToken() { return refresh; },
+    captureRequest(organization) {
+      let capturedAccess = access;
+      const capturedRefresh = refresh;
+      return async (path, options = {}) => {
+        try { return await send(path, { ...options, organization, token: capturedAccess }); }
+        catch (error) {
+          if (error.status !== 401 || !capturedRefresh) throw error;
+          const tokens = await send('token/refresh/', { body: { refresh: capturedRefresh } });
+          capturedAccess = tokens.access;
+          return send(path, { ...options, organization, token: capturedAccess });
+        }
+      };
+    },
     restore(token) {
       generation += 1;
       access = undefined;
@@ -71,12 +100,16 @@ export function createApi(base, transport = fetch) {
       const currentGeneration = generation;
       const previousAccess = access;
       try {
-        return await send(path, { ...options, token: previousAccess });
+        const result = await send(path, { ...options, token: previousAccess });
+        if (generation !== currentGeneration) throw new Error('Session changed.');
+        return result;
       } catch (error) {
         if (error.status !== 401 || !refresh || generation !== currentGeneration) throw error;
         if (access === previousAccess) await refreshAccess();
         if (generation !== currentGeneration) throw new Error('Session changed.');
-        return send(path, { ...options, token: access });
+        const result = await send(path, { ...options, token: access });
+        if (generation !== currentGeneration) throw new Error('Session changed.');
+        return result;
       }
     },
   };

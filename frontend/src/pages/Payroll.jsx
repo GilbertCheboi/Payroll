@@ -1,6 +1,7 @@
 // frontend/src/Payroll.jsx
 import React, { useEffect, useState, useRef } from "react";
 import API from "../api";
+import {fetchAll} from "../workforce.mjs";
 
 export default function Payroll() {
   const [runs, setRuns] = useState([]);
@@ -17,7 +18,7 @@ export default function Payroll() {
     setLoading(true);
     setMessage("");
     try {
-      const response = await API.get("payroll-runs/");
+      const response = {data:await fetchAll(API,"payroll-runs/")};
 
       // DEFENSIVE: Safely unpack API payloads into arrays.
       const runsData = Array.isArray(response.data)
@@ -69,6 +70,11 @@ export default function Payroll() {
     }
   };
 
+  const releaseRun=async(run)=>{
+    const reason=window.prompt(`Release ${run.name} and notify employees that their payslips are ready? Enter the release reason:`);
+    if(!reason?.trim())return;
+    setMessage('');try{await API.post(`payroll-runs/${run.id}/release/`,{reason});await loadPayrollRuns();setMessage('Payroll released; payslip notifications queued.')}catch{setMessage('Unable to release this payroll. Review its processing state and your organization access.')}
+  };
   const deleteRun = async (run) => {
     if (!window.confirm(`Delete ${run.name}? This will also remove its attached payroll records.`)) {
       return;
@@ -230,9 +236,12 @@ export default function Payroll() {
                           Process
                         </button>
                       )}
+                      {run.status!=='DRAFT'&&!run.released_at&&<button type="button" onClick={()=>releaseRun(run)} className="rounded-xl bg-orange-500 px-3 py-2 font-semibold text-slate-950">Release payslips</button>}
+                      {run.released_at&&<p className="text-xs text-orange-300">Released {new Date(run.released_at).toLocaleString()}</p>}
                       <button
                         type="button"
                         onClick={() => deleteRun(run)}
+                        disabled={Boolean(run.released_at)}
                         className="rounded-xl bg-red-500/10 px-4 py-1.5 text-xs font-bold text-red-300 hover:bg-red-500/20 transition"
                       >
                         Delete

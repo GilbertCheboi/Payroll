@@ -9,8 +9,12 @@ class User(AbstractUser):
         HR = 'HR', 'HR Specialist'
         EMPLOYEE = 'EMPLOYEE', 'Standard Employee'
         ACCOUNTANT = 'ACCOUNTANT', 'Accountant'
+        FINANCE_MANAGER = 'FINANCE_MANAGER', 'Finance Manager'
+        GENERAL_MANAGER = 'GENERAL_MANAGER', 'General Manager'
+        DIRECTOR = 'DIRECTOR', 'Director'
+        DEPARTMENT_MANAGER = 'DEPARTMENT_MANAGER', 'Department Manager'
 
-    role = models.CharField(max_length=15, choices=Role.choices, default=Role.EMPLOYEE)
+    role = models.CharField(max_length=32, choices=Role.choices, default=Role.EMPLOYEE)
     phone_number = models.CharField(
         max_length=16,
         unique=True,

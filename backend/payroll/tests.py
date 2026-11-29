@@ -373,11 +373,22 @@ class LeaveManagementTests(TestCase):
             organization=self.organization,
         )
 
+        relief_user = User.objects.create_user(
+            username='leave-relief', role=User.Role.EMPLOYEE, organization=self.organization,
+        )
+        self.relief = EmployeeProfile.objects.create(
+            user=relief_user, employee_id='LEAVE-RELIEF', department=self.department,
+            joining_date=timezone.localdate(), base_salary=Decimal('50000.00'),
+        )
+        self.leave_start = timezone.localdate() + timedelta(days=30)
+
     def submit_request(self, **overrides):
         payload = {
             'leave_type': LeaveRequest.LeaveType.ANNUAL,
-            'start_date': '2026-11-02',
-            'end_date': '2026-11-04',
+            'start_date': self.leave_start.isoformat(),
+            'end_date': (self.leave_start + timedelta(days=2)).isoformat(),
+            'relief_employee': self.relief.pk,
+            'handover_notes': 'Routine duties',
             'reason': 'Family commitment',
         }
         payload.update(overrides)
@@ -398,7 +409,7 @@ class LeaveManagementTests(TestCase):
         self.assertEqual(LeaveRequest.objects.get().employee_profile, self.profile)
         self.assertEqual(self.client.get('/api/leaves/').data['results'][0]['employee_id'], 'LEAVE-001')
 
-    def test_employee_cannot_review_and_hr_can_approve(self):
+    def test_employee_cannot_review_and_hr_can_approve_legacy_request(self):
         leave_request = LeaveRequest.objects.create(
             organization=self.organization,
             employee_profile=self.profile,
@@ -426,7 +437,7 @@ class LeaveManagementTests(TestCase):
         self.assertIsNotNone(leave_request.reviewed_at)
         self.assertEqual(leave_request.review_note, 'Approved')
 
-    def test_admin_can_reject_and_reviewed_request_cannot_be_changed(self):
+    def test_admin_can_reject_legacy_and_reviewed_request_cannot_be_changed(self):
         leave_request = LeaveRequest.objects.create(
             organization=self.organization,
             employee_profile=self.profile,
@@ -467,8 +478,8 @@ class LeaveManagementTests(TestCase):
             organization=self.organization,
             employee_profile=self.profile,
             leave_type=LeaveRequest.LeaveType.ANNUAL,
-            start_date='2026-11-03',
-            end_date='2026-11-05',
+            start_date=self.leave_start + timedelta(days=1),
+            end_date=self.leave_start + timedelta(days=3),
             reason='Existing leave',
         )
         overlapping = self.submit_request()

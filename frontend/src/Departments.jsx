@@ -1,3 +1,4 @@
+import { loadCollection } from "./collections";
 // frontend/src/Departments.jsx
 import React, { useState, useEffect } from "react";
 import API from "./api";
@@ -13,7 +14,7 @@ export default function Departments() {
 
   const fetchDepartments = async () => {
     try {
-      const res = await API.get("departments/");
+      const res = await loadCollection("departments/");
 
       // DEFENSIVE: Ensure we parse the API response safely into an array.
       // This automatically handles raw arrays, paginated arrays (.results), or wrapped arrays (.data).

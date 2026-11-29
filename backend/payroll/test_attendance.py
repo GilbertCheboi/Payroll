@@ -36,6 +36,9 @@ class AttendanceTests(TestCase):
         self.assertFalse(self.client.get('/api/attendance/').data['checked_in'])
 
     def test_unverified_location_cannot_check_in(self):
+        # Remote attendance is accepted unless geofencing is explicitly enabled.
+        from .organization_models import OrganizationPolicy
+        OrganizationPolicy.objects.create(organization=self.organization, geofence_enabled=True)
         self.assertEqual(self.scan(latitude=-1.31).status_code, 400)
         self.assertEqual(self.scan(accuracy=150).status_code, 400)
         self.assertFalse(self.client.get('/api/attendance/').data['checked_in'])

@@ -1,3 +1,4 @@
+import BrandLogo from "../components/BrandLogo";
 import React from "react";
 import Layout from "../components/Layout";
 
@@ -5,7 +6,8 @@ export default function Landing({ onGetStarted, onLogin }) {
   return (
     <div className="min-h-screen flex flex-col">
       <div className="max-w-6xl mx-auto px-6 py-20 text-center">
-        <h1 className="text-4xl font-extrabold">PayrollMatrix</h1>
+        <BrandLogo size={112} className="mx-auto mb-6" />
+        <h1 className="text-4xl font-extrabold">Agrieldo Payroll</h1>
         <p className="mt-4 text-slate-300 max-w-2xl mx-auto">
           Modern payroll for teams — multi-tenant, secure, auditable.
         </p>
@@ -23,6 +25,7 @@ export default function Landing({ onGetStarted, onLogin }) {
             Sign In
           </button>
         </div>
+        <a href="/downloads/agrieldo-payroll-1.1.0.apk" className="mt-6 inline-block rounded-lg bg-orange-500 px-6 py-3 font-semibold text-slate-950">Download Android app</a>
       </div>
     </div>
   );

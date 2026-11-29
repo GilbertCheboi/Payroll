@@ -33,6 +33,9 @@ class ExpenseWorkflowTests(TestCase):
         self.assertEqual(response.status_code, 201, response.data)
         receipt = url + f"lines/{response.data['id']}/receipt/"
         self.assertEqual(self.client.post(url + 'submit/').status_code, 200)
+        # Simulate an existing migrated submitted record for legacy compatibility.
+        from .models import ExpenseClaim
+        ExpenseClaim.objects.filter(pk=int(url.split('/')[-2])).update(workflow_kind='legacy')
         self.assertEqual(self.client.post(url + 'review/', {'decision': 'approved'}).status_code, 403)
 
         self.client.force_authenticate(self.accountant)

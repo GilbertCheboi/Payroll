@@ -3,6 +3,7 @@ from rest_framework.permissions import BasePermission, SAFE_METHODS
 
 from .billing import is_billing_overdue
 from .tenancy import active_organization
+from .organization_access import has_role
 
 
 class BillingAccessPermission(BasePermission):
@@ -47,5 +48,5 @@ class BillingAdminPermission(BasePermission):
         return bool(
             request.user
             and request.user.is_authenticated
-            and request.user.role == 'ADMIN'
+            and has_role(request.user, active_organization(request), 'ADMIN')
         )

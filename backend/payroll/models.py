@@ -184,6 +184,7 @@ class LeaveRequest(models.Model):
         PENDING = 'PENDING', 'Pending'
         APPROVED = 'APPROVED', 'Approved'
         REJECTED = 'REJECTED', 'Rejected'
+        CANCELLED = 'CANCELLED', 'Cancelled'
 
     organization = models.ForeignKey(
         Organization,
@@ -211,6 +212,20 @@ class LeaveRequest(models.Model):
     reviewed_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
+    # Legacy rows retain their original decisions. The API forces all submissions to staged.
+    workflow_kind = models.CharField(max_length=10, default='legacy', choices=[('legacy', 'Legacy'), ('staged', 'Staged')])
+    workflow_snapshot = models.JSONField(default=dict)
+    current_stage = models.PositiveIntegerField(default=0)
+    notice_category = models.CharField(max_length=12, default='planned')
+    notice_exception_reason = models.TextField(max_length=2000, blank=True)
+    notice_exception_status = models.CharField(max_length=15, default='not_required')
+    notice_reviewed_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT, related_name='leave_notice_reviews')
+    notice_reviewed_at = models.DateTimeField(null=True, blank=True)
+    notice_review_reason = models.TextField(max_length=2000, blank=True)
+    handover_waived_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT, related_name='leave_handover_waivers')
+    handover_waived_at = models.DateTimeField(null=True, blank=True)
+    handover_waiver_reason = models.TextField(max_length=2000, blank=True)
+
     class Meta:
         ordering = ['-created_at']
 
@@ -233,6 +248,8 @@ class PayrollRun(models.Model):
         on_delete=models.CASCADE,
         related_name='payroll_runs'
     )
+    released_at = models.DateTimeField(null=True, blank=True)
+    released_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT, related_name='+')
     name = models.CharField(max_length=200)
     start_date = models.DateField()
     end_date = models.DateField()
@@ -487,9 +504,20 @@ class ExpenseClaim(models.Model):
         REJECTED = 'rejected', 'Rejected'
         APPROVED = 'approved', 'Approved'
         REIMBURSED = 'reimbursed', 'Reimbursed'
+        CANCELLED = 'cancelled', 'Cancelled'
 
     organization = models.ForeignKey(Organization, on_delete=models.CASCADE)
     employee = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    reference = models.CharField(max_length=48, null=True, unique=True)
+    workflow_kind = models.CharField(max_length=10, default='legacy')
+    workflow_snapshot = models.JSONField(default=dict)
+    current_stage = models.PositiveIntegerField(default=0)
+    revision = models.PositiveIntegerField(default=0)
+    department = models.ForeignKey('payroll.Department', null=True, blank=True, on_delete=models.PROTECT)
+    branch = models.ForeignKey('payroll.Branch', null=True, blank=True, on_delete=models.PROTECT)
+    cost_centre = models.ForeignKey('payroll.CostCentre', null=True, blank=True, on_delete=models.PROTECT)
+    payment_details = models.TextField(blank=True)
+    payment_in_progress = models.BooleanField(default=False)
     purpose = models.CharField(max_length=250)
     duty_date = models.DateField()
     currency = models.CharField(max_length=10)
@@ -540,4 +568,18 @@ class ExpenseReimbursement(models.Model):
     method = models.CharField(max_length=12, choices=Method.choices)
     paid_on = models.DateField()
     reference = models.CharField(max_length=100, blank=True)
+    remarks = models.TextField(blank=True)
+    proof = models.ForeignKey('payroll.ExpenseDocument', null=True, blank=True, on_delete=models.PROTECT)
     recorded_at = models.DateTimeField(auto_now_add=True)
+
+# Imported here to register private lifecycle models without adding public serializer fields.
+from .device_models import DevicePolicy, AttendanceDevice, DeviceChallenge, DeviceAudit
+from .organization_models import OrganizationMembership, Branch
+from .notification_models import Notification, NotificationPreference, PushDevice, OperationsJob
+from .organization_models import CostCentre, OrganizationPolicy, WorkflowDefinition, ApprovalDelegation, OrganizationInvitation, OperationsAudit
+
+from .attendance_models import AttendanceEvent, AttendanceReview
+
+from .leave_models import LeaveApproval, LeaveEntitlement, LeaveHandover, LeaveTransition
+
+from .expense_workflow_models import ExpenseRevision, ExpenseRevisionReceipt, ExpenseApproval, ExpenseDocument

@@ -1,3 +1,4 @@
+import BrandLogo from './BrandLogo';
 import React, { useEffect, useRef } from 'react';
 import {
   Animated, BackHandler, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View,
@@ -32,7 +33,7 @@ function TabIcon({ page, selected }) {
 
 export default function PayrollNavigation({
   activePage, availablePages, drawerOpen, onNavigate, onOpenDrawer, onCloseDrawer,
-  onSignOut, onLockApp, busy, organizationName, organizationPicker, children,
+  onSignOut, onLockApp, busy, organizationName, organizationPicker, notificationCount = 0, children,
 }) {
   const { width } = useWindowDimensions();
   const drawerWidth = Math.min(width * 0.86, 360);
@@ -63,10 +64,15 @@ export default function PayrollNavigation({
             style={({ pressed }) => [s.menuButton, pressed && s.menuPressed]}>
             <View style={s.menuLine} /><View style={s.menuLine} /><View style={s.menuLine} />
           </Pressable>
+          <BrandLogo size={40} />
           <View style={s.headerTitles}>
             <Text style={s.brand}>Agrieldo Payroll</Text>
             {!!organizationName && <Text style={s.organization} numberOfLines={2}>{organizationName}</Text>}
           </View>
+          <Pressable accessibilityRole="button" accessibilityLabel={`Notifications, ${notificationCount} unread`} disabled={busy} onPress={() => onNavigate('notifications')}
+            style={({ pressed }) => [s.notificationButton, pressed && s.menuPressed]}>
+            <Text style={s.notificationLabel}>Alerts</Text><Text style={s.notificationCount}>{notificationCount}</Text>
+          </Pressable>
         </View>
         {children}
         <View style={s.tabs}>
@@ -137,6 +143,9 @@ const s = StyleSheet.create({
   },
   menuLine: { width: 18, height: 2, backgroundColor: colors.orange, borderRadius: 1 },
   menuPressed: { backgroundColor: colors.navy },
+  notificationButton: { minWidth: 48, minHeight: 48, paddingHorizontal: 4, justifyContent: 'center', alignItems: 'center' },
+  notificationLabel: { color: colors.white, fontSize: 12 },
+  notificationCount: { color: colors.orange, fontSize: 17, fontWeight: '700' },
   tabs: { flexDirection: 'row', backgroundColor: colors.white, borderTopWidth: 1, borderColor: colors.border },
   tab: { flex: 1, alignItems: 'center', gap: spacing.xs, paddingBottom: spacing.sm, minHeight: 58 },
   indicator: { width: 28, height: 3, borderRadius: 2 },

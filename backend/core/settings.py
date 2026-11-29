@@ -288,7 +288,7 @@ CORS_ALLOWED_ORIGIN_REGEXES = env.list(
 CORS_ALLOW_CREDENTIALS = True
 
 CORS_ALLOW_HEADERS = list(default_headers) + [
-    "x-requested-with",
+    "x-organization-id",
 ]
 
 CORS_ALLOW_METHODS = [
@@ -412,3 +412,15 @@ if not DEBUG:
     SECURE_HSTS_PRELOAD = True
 
     CSRF_COOKIE_HTTPONLY = True
+
+# Firebase public client config is separate from ADC credentials.
+FIREBASE_PROJECT_ID = env("FIREBASE_PROJECT_ID", default="")
+FIREBASE_WEB_CONFIG = env.json("FIREBASE_WEB_CONFIG", default={})
+FIREBASE_WEB_VAPID_KEY = env("FIREBASE_WEB_VAPID_KEY", default="")
+
+# Explicit action-only attendance enrichment. Empty provider makes no network calls.
+ATTENDANCE_GEOCODING_PROVIDER = os.getenv('ATTENDANCE_GEOCODING_PROVIDER', '')
+ATTENDANCE_GEOCODING_URL = os.getenv('ATTENDANCE_GEOCODING_URL', '')
+ATTENDANCE_GEOCODING_USER_AGENT = os.getenv('ATTENDANCE_GEOCODING_USER_AGENT', '')
+ATTENDANCE_GEOCODING_INTERVAL_SECONDS = 1
+ATTENDANCE_GEOCODING_CACHE_SECONDS = 86400

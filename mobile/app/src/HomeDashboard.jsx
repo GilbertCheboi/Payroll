@@ -3,6 +3,7 @@ import { StyleSheet, Text, View } from 'react-native';
 import { colors, radii, spacing, styles } from './theme';
 import PayrollButton from './ui/PayrollButton';
 import PayrollTextInput from './ui/PayrollTextInput';
+import { hasRole } from './workforce.mjs';
 
 const metricLabels = {
   baseContractPay: 'Base contract pay',
@@ -30,7 +31,7 @@ export default function HomeDashboard({
         {!!organizationName && <Text style={s.organization}>{organizationName}</Text>}
       </View>
 
-      <View style={styles.card}>
+      {(profile.payroll_profile || hasRole(profile, 'ADMIN', 'HR')) && <View style={styles.card}>
         <Text accessibilityRole="header" style={s.title}>Payroll overview</Text>
         {summary && <View style={s.metrics}>
           {Object.entries(summary).map(([key, value]) => (
@@ -42,29 +43,29 @@ export default function HomeDashboard({
         </View>}
         <PayrollButton title={summary ? 'Refresh overview' : 'Load overview'} onPress={onLoadOverview}
           disabled={busy} variant={summary ? 'secondary' : 'primary'} />
-      </View>
+      </View>}
 
       <View style={styles.card}>
         <Text accessibilityRole="header" style={s.title}>Quick links</Text>
         <PayrollButton title="Open attendance" disabled={busy} onPress={() => onNavigate('attendance')} />
         <View style={s.shortcutGrid}>
-          {['leave', 'expenses', 'profile', 'employees', 'payroll', 'billing'].filter(page => availablePages[page]).map(page => (
+          {['notifications', 'approvals', 'leave', 'expenses', 'profile', 'employees', 'payroll', 'billing', 'organizationAdmin'].filter(page => availablePages[page]).map(page => (
             <PayrollButton key={page} title={availablePages[page]} variant="secondary" disabled={busy}
               onPress={() => onNavigate(page)} style={s.shortcut} />
           ))}
         </View>
       </View>
 
-      <View style={styles.card}>
+      {profile.payroll_profile && <View style={styles.card}>
         <Text accessibilityRole="header" style={s.title}>P9 tax certificate</Text>
         <Text style={styles.label}>Tax year</Text>
         <PayrollTextInput accessibilityLabel="Tax year" value={year} editable={!busy}
           onChangeText={onYearChange} keyboardType="number-pad" maxLength={4} />
         <PayrollButton title="Download P9 (PDF)" variant="secondary" disabled={busy || !/^[0-9]{4}$/.test(year)}
           onPress={onP9} />
-      </View>
+      </View>}
 
-      <View style={styles.card}>
+      {profile.payroll_profile && <View style={styles.card}>
         <Text accessibilityRole="header" style={s.title}>Pay history</Text>
         <PayrollButton title={records ? 'Refresh pay history' : 'Load pay history'} variant="secondary"
           onPress={onLoadPayroll} disabled={busy} />
@@ -78,7 +79,7 @@ export default function HomeDashboard({
               accessibilityLabel={`Download payslip for ${record.payroll_run_name}`} onPress={() => onPayslip(record.id)} />
           </View>
         ))}
-      </View>
+      </View>}
     </>
   );
 }
